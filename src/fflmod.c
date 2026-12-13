@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.17"
+#define FFLMOD_VERSION "1.1.18"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -1137,7 +1137,9 @@ static void cursor_tick(void)
         }
     }
 
-    /* 1.1.17: アイテム画面（MenuClass::ItemFunc、品物のボタンは 20000＋持ち物の位置で、スクロール欄の中）。
+    /* 1.1.17: アイテム画面（MenuClass::ItemFunc、品物のボタンはスクロール欄の中）。
+       1.1.18: ボタンの番号は 20000＋見えている枠の番号。持ち物の位置は、それに「1行の数（mc+0xbfc）×送った行数」を足したもの
+       （MoveWidget が押されたボタンの番号に同じ足し算をしている）。
        カーソルが乗っていた品物（番号）を覚え、一覧が出直したら（開いたとき・相手の選択から戻ったとき）その品物へ戻す。
        見えていなければ欄を送り、ゲームの選択（mc+0x28）も合わせる。持っていなければ先頭のまま。覚えるのは起動中だけ */
     {
@@ -1145,17 +1147,12 @@ static void cursor_tick(void)
         static int itMem, itWant, itWait;
         int itemCtx = s_scrKey - 0x3fe0c0 < 4504;
         void *mc = 0;
-        int xs[8], cols = 0;
-        for (int i = 0; i < n; i++) {
-            if (c[i].list != 2 || (unsigned)((c[i].id & 0xffff) - 20000) >= 640 || !(RD(int, c[i].item, 0x14) & 8)) continue;
-            mc = c[i].widget;
-            int x = (int)c[i].x, k = 0;
-            while (k < cols && xs[k] != x) k++;
-            if (k == cols && cols < 8) xs[cols++] = x;
-        }
+        for (int i = 0; i < n; i++)
+            if (c[i].list == 2 && (unsigned)((c[i].id & 0xffff) - 20000) < 64 && (RD(int, c[i].item, 0x14) & 8)) { mc = c[i].widget; break; }
+        int cols = mc ? RD(int, mc, 0xbfc) : 0;
         void *game = mc && itemCtx ? game_inst() : 0;
         int *bag = game ? (int *)RDP(game, 0x25340) : 0;   /* GameClass: 持ち物の一覧 */
-        if (!bag || cols < 1 || RD(int, mc, 0x40) != 0 || RD(int, mc, 0x2bc) != 0) {
+        if (!bag || cols < 1 || cols > 8 || RD(int, mc, 0xbf4) <= 0 || RD(int, mc, 0x40) != 0 || RD(int, mc, 0x2bc) != 0) {
             itWant = 0;
         } else {
             if (g_frame - itSeen > 2 && itMem) {
@@ -1173,19 +1170,21 @@ static void cursor_tick(void)
                         *(volatile float *)((uintptr_t)mc + 0xc08) = 0.0f;
                     }
                     *(volatile int *)((uintptr_t)mc + 0x28) = pos;
-                    itWant = 20000 + pos; itWait = 0;
+                    itWant = pos + 1; itWait = 0;
                 }
             }
             itSeen = g_frame;
+            int base = cols * (RD(int, mc, 0xbe4) / RD(int, mc, 0xbf4));   /* いちばん上の枠の、持ち物の位置 */
             if (itWant) {
                 const Cand *t = 0;
                 for (int i = 0; i < n; i++)
-                    if (c[i].list == 2 && c[i].widget == mc && (c[i].id & 0xffff) == itWant) { t = &c[i]; break; }
+                    if (c[i].list == 2 && c[i].widget == mc && (RD(int, c[i].item, 0x14) & 8) &&
+                        (c[i].id & 0xffff) - 20000 + base == itWant - 1) { t = &c[i]; break; }
                 if (t) { cur = t; itWant = 0; }
                 else if (++itWait > 15) itWant = 0;
             }
             if (!itWant && cur && cur->list == 2 && cur->widget == mc && (RD(int, cur->item, 0x14) & 8)) {
-                unsigned pos = (unsigned)((cur->id & 0xffff) - 20000);
+                unsigned pos = (unsigned)((cur->id & 0xffff) - 20000 + base);
                 if (pos < 640 && bag[pos]) itMem = bag[pos];
             }
         }
