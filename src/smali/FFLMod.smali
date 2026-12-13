@@ -30,6 +30,23 @@
 .method public static native nativeReset()V
 .end method
 
+.method public static native nativeNote(II)V
+.end method
+
+# 入力まわりの記録（1.1.16）。kind: 1=窓口を包んだ 2=包んであった 3=機器が増えた 4=機器が減った 5=機器が変わった 6=キーの機器
+.method public static note(II)V
+    .locals 1
+
+    sget-boolean v0, Lcom/square_enix/android_googleplay/ffl_gp/FFLMod;->ok:Z
+
+    if-eqz v0, :done
+
+    invoke-static {p0, p1}, Lcom/square_enix/android_googleplay/ffl_gp/FFLMod;->nativeNote(II)V
+
+    :done
+    return-void
+.end method
+
 # MainActivity が作られたとき（libjniproxy の読み込み直後）に FFLModApp から1回だけ呼ぶ。失敗してもゲームは通常どおり動く
 .method public static init()V
     .locals 2
@@ -95,6 +112,14 @@
     invoke-virtual {p0}, Landroid/view/KeyEvent;->getAction()I
 
     move-result v1
+
+    invoke-virtual {p0}, Landroid/view/KeyEvent;->getDeviceId()I
+
+    move-result v2
+
+    const/4 v3, 0x6
+
+    invoke-static {v3, v2}, Lcom/square_enix/android_googleplay/ffl_gp/FFLMod;->nativeNote(II)V
 
     invoke-static {v0, v1}, Lcom/square_enix/android_googleplay/ffl_gp/FFLMod;->nativeKey(II)I
 

@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.15"
+#define FFLMOD_VERSION "1.1.16"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -5055,6 +5055,36 @@ static void hook_BufRel(void *bc)
 
 static int cur_bits(void) { return g_keyBits | g_axisBits | g_cur; }
 
+/* 1.1.16: 入力まわりの記録（コントローラーが途中で効かなくなる件の調べ用）。
+   Java の側（別のスレッド）は数えるだけにして、ログはゲームのスレッド（hook_AppRun）から書く */
+static volatile unsigned g_inKeys, g_inAxes, g_inKeyFrame, g_inAxisFrame;
+static volatile int g_inDev = -9999, g_inKc;
+static volatile unsigned g_noteN[7];
+static volatile int g_noteId[7];
+static void input_log_tick(void)
+{
+    static unsigned seen[7], lastKeys, lastAxes, silentAt;
+    static int lastDev = -9999;
+    static const char *const nm[7] = { 0, "window callback wrapped", "window callback still wrapped", "device added", "device removed", "device changed", 0 };
+    for (int k = 1; k <= 5; k++) {
+        unsigned n = g_noteN[k];
+        if (n != seen[k]) { seen[k] = n; LOGI("input: %s (id %d, count %u)", nm[k], g_noteId[k], n); }
+    }
+    int dev = g_inDev;
+    if (dev != lastDev) { LOGI("input: keys now come from device %d (was %d), keycode %d", dev, lastDev, g_inKc); lastDev = dev; }
+    if (g_frame % 1800) return;
+    unsigned k = g_inKeys, a = g_inAxes;
+    if (k != lastKeys || a != lastAxes) {
+        if (silentAt) LOGI("input: events again after the silence since frame %u", silentAt);
+        LOGI("input: keys %u (last at frame %u, keycode %d, device %d) axes %u (last at frame %u) held %x", k, g_inKeyFrame, g_inKc, dev, a, g_inAxisFrame,
+             (unsigned)(g_keyBits | g_axisBits));
+        lastKeys = k; lastAxes = a; silentAt = 0;
+    } else if (!silentAt) {
+        silentAt = g_inKeyFrame > g_inAxisFrame ? g_inKeyFrame : g_inAxisFrame;
+        LOGI("input: no events since frame %u (keys %u axes %u)", silentAt, k, a);
+    }
+}
+
 static void memories_cost_tick(void *game);
 /* 毎フレーム1回：押した瞬間とリピートを計算し、カーソルを動かしてから元の処理へ */
 static long hook_AppRun(void *self, void *g)
@@ -5084,6 +5114,7 @@ static long hook_AppRun(void *self, void *g)
     }
 
     g_benchTrig = __atomic_exchange_n(&g_benchLatch, 0, __ATOMIC_SEQ_CST);
+    input_log_tick();
     cursor_tick();
     dash_restore();                                /* イベントなどほかの処理が動かす前にも戻しておく */
     if (g_installed && (g_frame % 30) == 0) guest_tick();
@@ -5295,12 +5326,19 @@ static void hook_SMPA(void *game, u8 *m)
 #define MS_SIDE       0x32
 typedef void (*CmmcFn)(void *game, u8 *m);
 static CmmcFn g_origCmmc;
+/* 1.1.16: 光と闇の8人も同じ。歌う・聖剣・竜技・属性耐性は側の印 1（光）、忍術・暗黒剣・踊る・狙う・属性強化は 2（闇）なので、
+   ジョブの統合で覚えた反対の側のコマンドが外れる。作る間だけ側を 3 にする（覚えているかどうかの条件はそのまま働く） */
 static void hook_Cmmc(void *game, u8 *m)
 {
-    if (!game || !m || m != member_at(game, 8) || m[MS_SIDE] != 0) { g_origCmmc(game, m); return; }
+    if (!game || !m) { g_origCmmc(game, m); return; }
+    u8 side = m[MS_SIDE];
+    int hit = m == member_at(game, 8) && side == 0;
+    if (side == 1 || side == 2)
+        for (int i = 0; i < 8 && !hit; i++) hit = m == member_at(game, i);
+    if (!hit) { g_origCmmc(game, m); return; }
     m[MS_SIDE] = 3;
     g_origCmmc(game, m);
-    m[MS_SIDE] = 0;
+    m[MS_SIDE] = side;
 }
 
 static void hook_MLASC(void *game, u8 *m)
@@ -6711,6 +6749,7 @@ static int key_to_bit(int kc)
 int Java_com_square_1enix_android_1googleplay_ffl_1gp_FFLMod_nativeKey(void *env, void *cls, int keycode, int action)
 {
     (void)env; (void)cls;
+    g_inKeys++; g_inKeyFrame = g_frame; g_inKc = keycode;
     int bit = key_to_bit(keycode);
     if (bit) {
         if (action == 0)      { g_keyBits |= bit; __atomic_or_fetch(&g_latch, bit, __ATOMIC_SEQ_CST); }
@@ -6748,6 +6787,7 @@ int Java_com_square_1enix_android_1googleplay_ffl_1gp_FFLMod_nativeKey(void *env
 void Java_com_square_1enix_android_1googleplay_ffl_1gp_FFLMod_nativeAxis(void *env, void *cls, float x, float y, float hx, float hy)
 {
     (void)env; (void)cls;
+    g_inAxes++; g_inAxisFrame = g_frame;
     const float t = 0.5f;
     int b = 0;
     if (x < -t || hx < -t) b |= K_LEFT;
@@ -6755,6 +6795,16 @@ void Java_com_square_1enix_android_1googleplay_ffl_1gp_FFLMod_nativeAxis(void *e
     if (y < -t || hy < -t) b |= K_UP;
     if (y >  t || hy >  t) b |= K_DOWN;
     g_axisBits = b;
+}
+
+/* 1.1.16: 入力まわりの出来事を数える（FFLMod.note）。kind 6 はキーが来た機器の番号 */
+void Java_com_square_1enix_android_1googleplay_ffl_1gp_FFLMod_nativeNote(void *env, void *cls, int kind, int id)
+{
+    (void)env; (void)cls;
+    if (kind == 6) { g_inDev = id; return; }
+    if (kind < 1 || kind > 5) return;
+    g_noteId[kind] = id;
+    g_noteN[kind]++;
 }
 
 void Java_com_square_1enix_android_1googleplay_ffl_1gp_FFLMod_nativeReset(void *env, void *cls)
