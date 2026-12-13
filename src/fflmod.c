@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.16"
+#define FFLMOD_VERSION "1.1.17"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -1137,6 +1137,60 @@ static void cursor_tick(void)
         }
     }
 
+    /* 1.1.17: アイテム画面（MenuClass::ItemFunc、品物のボタンは 20000＋持ち物の位置で、スクロール欄の中）。
+       カーソルが乗っていた品物（番号）を覚え、一覧が出直したら（開いたとき・相手の選択から戻ったとき）その品物へ戻す。
+       見えていなければ欄を送り、ゲームの選択（mc+0x28）も合わせる。持っていなければ先頭のまま。覚えるのは起動中だけ */
+    {
+        static unsigned itSeen;
+        static int itMem, itWant, itWait;
+        int itemCtx = s_scrKey - 0x3fe0c0 < 4504;
+        void *mc = 0;
+        int xs[8], cols = 0;
+        for (int i = 0; i < n; i++) {
+            if (c[i].list != 2 || (unsigned)((c[i].id & 0xffff) - 20000) >= 640 || !(RD(int, c[i].item, 0x14) & 8)) continue;
+            mc = c[i].widget;
+            int x = (int)c[i].x, k = 0;
+            while (k < cols && xs[k] != x) k++;
+            if (k == cols && cols < 8) xs[cols++] = x;
+        }
+        void *game = mc && itemCtx ? game_inst() : 0;
+        int *bag = game ? (int *)RDP(game, 0x25340) : 0;   /* GameClass: 持ち物の一覧 */
+        if (!bag || cols < 1 || RD(int, mc, 0x40) != 0 || RD(int, mc, 0x2bc) != 0) {
+            itWant = 0;
+        } else {
+            if (g_frame - itSeen > 2 && itMem) {
+                int pos = -1;
+                for (int k = 0; k < 640 && bag[k]; k++) if (bag[k] == itMem) { pos = k; break; }
+                int e4 = RD(int, mc, 0xbe4), cnt = RD(int, mc, 0xbe8), f4 = RD(int, mc, 0xbf4), f8 = RD(int, mc, 0xbf8);
+                if (pos >= 0 && f4 > 0) {
+                    int top = (pos / cols) * f4, max = f4 * cnt - f8;
+                    if (max < 0) max = 0;
+                    if (top < e4 || top + f4 > e4 + f8) {
+                        int nv = top - ((f8 / f4 - 1) / 2) * f4;
+                        if (nv > max) nv = max;
+                        if (nv < 0) nv = 0;
+                        *(volatile int *)((uintptr_t)mc + 0xbe4) = nv;
+                        *(volatile float *)((uintptr_t)mc + 0xc08) = 0.0f;
+                    }
+                    *(volatile int *)((uintptr_t)mc + 0x28) = pos;
+                    itWant = 20000 + pos; itWait = 0;
+                }
+            }
+            itSeen = g_frame;
+            if (itWant) {
+                const Cand *t = 0;
+                for (int i = 0; i < n; i++)
+                    if (c[i].list == 2 && c[i].widget == mc && (c[i].id & 0xffff) == itWant) { t = &c[i]; break; }
+                if (t) { cur = t; itWant = 0; }
+                else if (++itWait > 15) itWant = 0;
+            }
+            if (!itWant && cur && cur->list == 2 && cur->widget == mc && (RD(int, cur->item, 0x14) & 8)) {
+                unsigned pos = (unsigned)((cur->id & 0xffff) - 20000);
+                if (pos < 640 && bag[pos]) itMem = bag[pos];
+            }
+        }
+    }
+
     /* v3.21: セーブ画面（ファイルの枠＝ボタン 20000+ の横長の行、削除 401）。
        入ったときは、ゲームの指のファイルから始める。
        DrawSaveSlot は GameClass+0x4e0f0 と枠の番号が同じときに指を描き、
@@ -1525,12 +1579,16 @@ static void add_arrow_touch(void *mc)
     if (i + 2 < 32) *(int *)(t + (i + 2) * 0x18) = 0;
 }
 
-static int g_boostPage;             /* 1 = コンフィグの4ページ目を出している（ゲームのページは 2） */
+static int g_boostPage;             /* 1 = 追加したページを出している（ゲームのページは 2）。1.1.17: タブ3が追加したページ、タブ4がもともとの3ページ目 */
 static void hook_RW(void *mc, int a, int b)
 {
-    if (g_boostPage) {   /* 1〜3 のタブを押したとき、ゲームの ConfigFunc がここを呼ぶ。決定の番号は ResetWidget の中で消えるので、その前に見る */
+    {   /* 1〜3 のタブを押したとき、ゲームの ConfigFunc がここを呼ぶ。決定の番号は ResetWidget の中で消えるので、その前に見る */
         void *w = RDP(mc, 0xc20);
-        if (w && RD(int, w, 0x40) == 1) { int id = RD(int, w, 0x44); if (id >= 0x18d && id <= 0x18f) g_boostPage = 0; }
+        if (w && RD(int, w, 0x40) == 1) {
+            int id = RD(int, w, 0x44);
+            if (id == 0x18d || id == 0x18e) g_boostPage = 0;
+            else if (id == 0x18f) g_boostPage = 1;
+        }
     }
     g_origRW(mc, a, b);
     void *game = game_inst();
@@ -2688,6 +2746,7 @@ static void hook_EndBtl(void *btl)
 #define BOOST_FILE "/storage/emulated/0/Android/data/com.square_enix.android_googleplay.ffl_gp/files/fflmod_boost.txt"
 static const int k_boostRate[7] = { 0, 50, 100, 150, 200, 300, 400 };
 static int g_boost[3] = { 3, 3, 3 };
+static int g_tailAuto;              /* 1.1.17: しっぽ戦のAUTO（0=解除＝ゲーム本来、1=継続）。同じファイルの4つ目の数字 */
 static int g_boostLoaded;
 static void boost_load(void)
 {
@@ -2698,15 +2757,17 @@ static void boost_load(void)
     int n = (int)read(fd, b, sizeof(b) - 1);
     close(fd);
     int k = 0;
-    for (int i = 0; i < n && k < 3; i++) if (b[i] >= '0' && b[i] <= '6') g_boost[k++] = b[i] - '0';
+    int i = 0;
+    for (; i < n && k < 3; i++) if (b[i] >= '0' && b[i] <= '6') g_boost[k++] = b[i] - '0';
+    for (; i < n; i++) if (b[i] == '0' || b[i] == '1') { g_tailAuto = b[i] - '0'; break; }
     LOGI("boost: loaded %d %d %d", k_boostRate[g_boost[0]], k_boostRate[g_boost[1]], k_boostRate[g_boost[2]]);
 }
 static void boost_save(void)
 {
     int fd = open(BOOST_FILE, 0x241 /* O_WRONLY|O_CREAT|O_TRUNC */, 0660);
     if (fd < 0) { LOGE("boost: cannot save"); return; }
-    char b[6] = { (char)('0' + g_boost[0]), ' ', (char)('0' + g_boost[1]), ' ', (char)('0' + g_boost[2]), '\n' };
-    if (write(fd, b, 6) != 6) LOGE("boost: write failed");
+    char b[8] = { (char)('0' + g_boost[0]), ' ', (char)('0' + g_boost[1]), ' ', (char)('0' + g_boost[2]), ' ', (char)('0' + (g_tailAuto != 0)), '\n' };
+    if (write(fd, b, 8) != 8) LOGE("boost: write failed");
     close(fd);
 }
 static void reward_rate_tick(void)
@@ -4171,11 +4232,31 @@ static void hook_SceneMain(void *field)
 #define OFF_LFORM_GOT  0x45ec50UL
 typedef void (*LFormFn)(void *bc, int form);
 static LFormFn g_origLForm;
+/* 1.1.17: しっぽを落とす敵（キマイラ・トロサウルス・シーレックス・むさぼりウサギ・巨大鳥・金龍・銀龍・プリンプリンセス）だけの編成。
+   どれも編成データの「AUTO を切る」が真。敵は BattleClass+0x6cf0 から16バイトずつ（先頭が敵の番号）、数は +0x6cec */
+static int tail_formation(void *bc)
+{
+    static const short k_tail[] = { 91, 126, 200, 258, 304, 400, 455, 518, 519, 520, 521, 522, 523, 524, 525 };
+    int n = RD(int, bc, 0x6cec);
+    if (n < 1 || n > 8) return 0;
+    for (int i = 0; i < n; i++) {
+        int id = RD(int, bc, 0x6cf0 + i * 16), hit = 0;
+        for (unsigned k = 0; k < sizeof(k_tail) / sizeof(k_tail[0]); k++) if (k_tail[k] == id) { hit = 1; break; }
+        if (!hit) return 0;
+    }
+    return 1;
+}
 static void hook_LForm(void *bc, int form)
 {
+    unsigned char autoWas = bc ? *((unsigned char *)bc + 0x6e35) : 0;
     g_origLForm(bc, form);
     void *game = game_inst();
     if (!game || !bc) return;
+    if (!g_boostLoaded) boost_load();
+    if (g_tailAuto && autoWas && !*((unsigned char *)bc + 0x6e35) && tail_formation(bc)) {
+        *((unsigned char *)bc + 0x6e35) = autoWas;
+        LOGI("auto: kept on for tail formation %d", form);
+    }
     int ch = RD(int, game, G_CHAPTER);
     if ((ch == 0 && form == 189) || (ch == 4 && form == 185) || (ch == 6 && form == 260)) {
         unsigned char *a = (unsigned char *)bc + 0x6e35;
@@ -6073,13 +6154,17 @@ static WItemFn p_WAddItem, p_WRemoveItem;
 static SetUMsgFn p_SetUMsg;
 static DrawLDFn p_DrawLD;
 static const char *const k_boostOpt[7] = { "0", "0.5", "1", "1.5", "2", "3", "4" };
-static const char *const k_boostRowU8[3] = { "獲得経験値", "獲得ギル", "獲得AP" };
-static const char *const k_boostRowSJ[3] = { "\x8a\x6c\x93\xbe\x8c\x6f\x8c\xb1\x92\x6c", "\x8a\x6c\x93\xbe\x83\x4d\x83\x8b", "\x8a\x6c\x93\xbe" "AP" };
-static const char *const k_boostHelpU8[3] = { "戦闘で手に入る経験値の倍率を選べます", "戦闘で手に入るギルの倍率を選べます", "戦闘で手に入るAPの倍率を選べます" };
-static const char *const k_boostHelpSJ[3] = {
+static const char *const k_boostRowU8[4] = { "獲得経験値", "獲得ギル", "獲得AP", "しっぽ戦のAUTO" };
+static const char *const k_boostRowSJ[4] = { "\x8a\x6c\x93\xbe\x8c\x6f\x8c\xb1\x92\x6c", "\x8a\x6c\x93\xbe\x83\x4d\x83\x8b", "\x8a\x6c\x93\xbe" "AP", "\x82\xb5\x82\xc1\x82\xdb\x90\xed\x82\xcc" "AUTO" };
+static const char *const k_tailOptU8[2] = { "解除", "継続" };
+static const char *const k_tailOptSJ[2] = { "\x89\xf0\x8f\x9c", "\x8c\x70\x91\xb1" };
+static const char *const k_boostHelpU8[4] = { "戦闘で手に入る経験値の倍率を選べます", "戦闘で手に入るギルの倍率を選べます", "戦闘で手に入るAPの倍率を選べます",
+    "しっぽを落とすモンスターとの戦闘でAUTOを解除するかどうかを設定できます" };
+static const char *const k_boostHelpSJ[4] = {
     "\x90\xed\x93\xac\x82\xc5\x8e\xe8\x82\xc9\x93\xfc\x82\xe9\x8c\x6f\x8c\xb1\x92\x6c\x82\xcc\x94\x7b\x97\xa6\x82\xf0\x91\x49\x82\xd7\x82\xdc\x82\xb7",
     "\x90\xed\x93\xac\x82\xc5\x8e\xe8\x82\xc9\x93\xfc\x82\xe9\x83\x4d\x83\x8b\x82\xcc\x94\x7b\x97\xa6\x82\xf0\x91\x49\x82\xd7\x82\xdc\x82\xb7",
-    "\x90\xed\x93\xac\x82\xc5\x8e\xe8\x82\xc9\x93\xfc\x82\xe9" "AP" "\x82\xcc\x94\x7b\x97\xa6\x82\xf0\x91\x49\x82\xd7\x82\xdc\x82\xb7" };
+    "\x90\xed\x93\xac\x82\xc5\x8e\xe8\x82\xc9\x93\xfc\x82\xe9" "AP" "\x82\xcc\x94\x7b\x97\xa6\x82\xf0\x91\x49\x82\xd7\x82\xdc\x82\xb7",
+    "\x82\xb5\x82\xc1\x82\xdb\x82\xf0\x97\x8e\x82\xc6\x82\xb7\x83\x82\x83\x93\x83\x58\x83\x5e\x81\x5b\x82\xc6\x82\xcc\x90\xed\x93\xac\x82\xc5" "AUTO" "\x82\xf0\x89\xf0\x8f\x9c\x82\xb7\x82\xe9\x82\xa9\x82\xc7\x82\xa4\x82\xa9\x82\xf0\x90\xdd\x92\xe8\x82\xc5\x82\xab\x82\xdc\x82\xb7" };
 static const char k_boostTitleU8[] = "コンフィグ４", k_boostTitleSJ[] = "\x83\x52\x83\x93\x83\x74\x83\x42\x83\x4f\x82\x53";
 
 static int boost_parts_ok(void) { return p_Znwm && p_BtnCtor && p_WAddItem && p_WRemoveItem && p_WGetItem; }
@@ -6105,7 +6190,7 @@ static void boost_set_sel(void *b, int sel)
    見出しは [0x80]=0x41c0000000000011（左寄せ・字の位置）、[0x70]=14、[0xb7]=0。[0xb4]=1 の行が明るくなり、説明もその行のものを出す */
 static void boost_row_hl(void *w, int arow)
 {
-    for (int r = 0; r < 3; r++) { u8 *row = (u8 *)p_WGetItem(w, BOOST_ROW + r); if (row) row[0xb4] = (u8)(r == arow); }
+    for (int r = 0; r < 4; r++) { u8 *row = (u8 *)p_WGetItem(w, BOOST_ROW + r); if (row) row[0xb4] = (u8)(r == arow); }
 }
 
 /* InitMenuItemCtrl(2) のあと。タブ4はどのページにも足す。4ページ目なら3ページ目の中身を外して入れ替える */
@@ -6120,9 +6205,10 @@ static void boost_build(void *mc)
     if (!g_boostLoaded) boost_load();
     if (RD(int, mc, 0x28) != 2) g_boostPage = 0;
     void *tab4 = boost_button(w, 6, BOOST_TAB, "4", 224, 341, 64, 40);
-    boost_set_sel(tab4, g_boostPage);
+    int page2 = RD(int, mc, 0x28) == 2;
+    boost_set_sel(tab4, page2 && !g_boostPage);
+    if (page2 && !g_boostPage) boost_set_sel(tab3, 0);   /* もともとの3ページ目はタブ4として見せる */
     if (!g_boostPage) return;
-    boost_set_sel(tab3, 0);
     void *rm[96]; int nrm = 0;
     for (u8 *node = *(u8 **)((u8 *)w + 0x20); node && nrm < 96; node = *(u8 **)node) {
         u8 *it = *(u8 **)(node + 0x10);
@@ -6132,7 +6218,7 @@ static void boost_build(void *mc)
     }
     for (int i = 0; i < nrm; i++) p_WRemoveItem(w, rm[i]);
     int sj = g_sjis == 1;
-    for (int r = 0; r < 3; r++) {
+    for (int r = 0; r < 4; r++) {
         int ry = 74 + 65 * r;
         u8 *row = (u8 *)boost_button(w, 7, BOOST_ROW + r, sj ? k_boostRowSJ[r] : k_boostRowU8[r], 2, ry, 636, 65);
         u8 *seg = (u8 *)p_Znwm(0xc0);
@@ -6148,12 +6234,14 @@ static void boost_build(void *mc)
             *(int *)(row + 0x70) = 14;
             row[0xb4] = (u8)(r == 0);
         }
-        for (int k = 0; k < 7; k++) {
-            u8 *b = (u8 *)boost_button(w, 6, BOOST_OPT + r * 8 + k, k_boostOpt[k], 222 + 53 * k, ry + 8, 46, 49);
+        for (int k = 0; k < (r < 3 ? 7 : 2); k++) {
+            /* 4行目（しっぽ戦のAUTO）は2択。コンフィグ2の2択と同じ位置・大きさ */
+            u8 *b = r < 3 ? (u8 *)boost_button(w, 6, BOOST_OPT + r * 8 + k, k_boostOpt[k], 222 + 53 * k, ry + 8, 46, 49)
+                          : (u8 *)boost_button(w, 6, BOOST_OPT + r * 8 + k, sj ? k_tailOptSJ[k] : k_tailOptU8[k], 255 + 147 * k, ry + 8, 138, 49);
             if (!b) continue;
             b[0x13] = 1;
             *(int *)(b + 0x70) = 14;
-            boost_set_sel(b, g_boost[r] == k);
+            boost_set_sel(b, r < 3 ? g_boost[r] == k : g_tailAuto == k);
         }
     }
     LOGI("boost: page built (removed %d)", nrm);
@@ -6165,11 +6253,22 @@ static void hook_ConfigF(void *mc)
     void *w = RDP(mc, 0xc20);
     if (!w || RD(int, w, 0x40) != 1) return;
     int id = RD(int, w, 0x44);
-    if (id == BOOST_TAB) {
-        if (g_boostPage && RD(int, mc, 0x28) == 2) return;
-        g_boostPage = 1;
+    if (id == BOOST_TAB || id == 0x18f) {
+        /* タブ4＝もともとの3ページ目、タブ3＝追加したページ。どちらもゲームのページは 2 なので、
+           2 にいる間のタブ3はゲームが何もしない（ほかのページから押したときは ResetWidget の中で番号が消え、ここへ来ない） */
+        int want = id == 0x18f;
+        if (g_boostPage == want && RD(int, mc, 0x28) == 2) return;
+        g_boostPage = want;
         *(int *)((u8 *)mc + 0x28) = 2;
         if (g_origRW) hook_RW(mc, 1, 1); else if (p_ResetWidget) p_ResetWidget(mc, 1, 1);
+        return;
+    }
+    if (g_boostPage && id >= BOOST_OPT + 24 && id < BOOST_OPT + 26) {
+        int k = id - BOOST_OPT - 24;
+        if (g_tailAuto != k) { g_tailAuto = k; boost_save(); }
+        for (int j = 0; j < 2; j++) boost_set_sel(p_WGetItem(w, BOOST_OPT + 24 + j), j == k);
+        boost_row_hl(w, 3);
+        LOGI("boost: tail auto -> %d", k);
         return;
     }
     if (g_boostPage && id >= BOOST_OPT && id < BOOST_OPT + 24 && (id - BOOST_OPT) % 8 < 7) {
@@ -6183,25 +6282,29 @@ static void hook_ConfigF(void *mc)
 
 static void hook_DrawConf(void *mc, void *g)
 {
-    if (!g_boostPage || RD(int, mc, 0x28) != 2) { g_origDrawConf(mc, g); return; }
+    if (RD(int, mc, 0x28) != 2) { g_origDrawConf(mc, g); return; }
     void *game = game_inst();
+    if (!g_boostPage) {   /* もともとの3ページ目：見出しだけ「コンフィグ４」にする */
+        char **t = game ? *(char ***)((u8 *)game + G_SYSMSG) : 0;
+        char *sv = t ? t[519] : 0;
+        if (t) t[519] = (char *)(g_sjis == 1 ? k_boostTitleSJ : k_boostTitleU8);
+        g_origDrawConf(mc, g);
+        if (t) t[519] = sv;
+        return;
+    }
     void *w = RDP(mc, 0xc20);
     int sj = g_sjis == 1, hrow = -1;
     if (w) {
         u8 *act = *(u8 **)((u8 *)w + 0x8);
         if (act) {
             int id = *(int *)(act + 8), arow = -1;
-            if (id >= BOOST_ROW && id < BOOST_ROW + 3) arow = id - BOOST_ROW;
-            if (id >= BOOST_OPT && id < BOOST_OPT + 24) arow = (id - BOOST_OPT) / 8;
+            if (id >= BOOST_ROW && id < BOOST_ROW + 4) arow = id - BOOST_ROW;
+            if (id >= BOOST_OPT && id < BOOST_OPT + 32) arow = (id - BOOST_OPT) / 8;
             if (arow >= 0) boost_row_hl(w, arow);
         }
-        for (int r = 0; r < 3; r++) { u8 *row = (u8 *)p_WGetItem(w, BOOST_ROW + r); if (row && row[0xb4]) hrow = r; }
+        for (int r = 0; r < 4; r++) { u8 *row = (u8 *)p_WGetItem(w, BOOST_ROW + r); if (row && row[0xb4]) hrow = r; }
     }
-    char **tbl = game ? *(char ***)((u8 *)game + G_SYSMSG) : 0;
-    char *save = tbl ? tbl[519] : 0;
-    if (tbl) tbl[519] = (char *)(sj ? k_boostTitleSJ : k_boostTitleU8);
-    g_origDrawConf(mc, g);
-    if (tbl) tbl[519] = save;
+    g_origDrawConf(mc, g);   /* 見出しはゲームの「コンフィグ３」のまま */
     if (hrow >= 0 && game && p_SetUMsg && p_DrawLD && p_SetColor) {
         p_SetColor(game, -1);
         p_SetUMsg(game, 0, sj ? k_boostHelpSJ[hrow] : k_boostHelpU8[hrow]);
