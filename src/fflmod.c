@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.19"
+#define FFLMOD_VERSION "1.1.20"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -1784,14 +1784,15 @@ static int bench_in_party(void *game, int id, int except)
 #define MC_FORMWIDGET 0xc10           /* 編成の一覧の部品 */
 static int form_tap(void *mc);
 static void form_after(void *mc);
-static void form_holes(void *mc);
+static void rest_form(void *mc, int trig);
 static void hook_Form(void *mc)
 {
+    int trig = g_benchTrig;           /* 1.1.20: L2/R2（[ ] \）はカーソルの枠の「戦闘に出す／出さない」の切り替え */
     g_benchTrig = 0;                  /* v4.02: L2/R2 で回す入れ替えはやめた */
     form_tap(mc);
     g_origForm(mc);
-    form_holes(mc);
     form_after(mc);
+    rest_form(mc, trig);
 }
 
 /* ---------- ジョブポイントの調整（v2.20b） ----------
@@ -6015,7 +6016,6 @@ static SetAnimeIDFn p_SetAnimeID;
 static WGetItemFn p_WGetItem;
 static SelParamFn p_SelParam;
 static int g_formRows = 8;            /* 今の一覧の行数 */
-static int g_formRemRow = -1;         /* 1.1.19: 「はずす」用の空の行（一覧の最後）。なければ -1 */
 static signed char g_formBench[FORM_BENCH_MAX];   /* 控えの行のキャラ番号 */
 static int g_formBenchN;
 
@@ -6127,7 +6127,7 @@ static void form_add_bench(void *mc, void *game)
     if (h < 1.0f) return;
     /* 控え：パーティにいない人。v4.04: 並べ替えた順（files/fflmod_bench.txt）を先に、残りを決まった順で */
     bench_build(game);
-    int N = 8 + g_formBenchN + 1;     /* 1.1.19: 最後に空の行（パーティの人を選んでからここを選ぶと控えへ外す） */
+    int N = 8 + g_formBenchN;
     void **arr = (void **)p_Znam((unsigned long)N * 8);
     if (!arr) return;
     for (int i = 0; i < 8; i++) arr[i] = old[i];
@@ -6146,18 +6146,6 @@ static void form_add_bench(void *mc, void *game)
         p_MemberItemCtor(it, m, anm, (int)x, (int)((8 + k) * h), (int)w, (int)h);
         ((u8 *)it)[0xbb] = 0;   /* v4.03: 6行目より下と同じ暗い色（InitMenuItemCtrlSelectParam は8行目までしか消さない） */
         arr[8 + k] = it;
-    }
-    {   /* 空の行：ゲームが空き枠に作る行と同じく、メンバーなしの JobsMenuMemberInfoItem（枠だけ描かれる） */
-        void *it = p_Znwm(0xc0);
-        if (it) {
-            p_MemberItemCtor(it, 0, 0, (int)x, (int)((N - 1) * h), (int)w, (int)h);
-            ((u8 *)it)[0xbb] = 0;
-            arr[N - 1] = it;
-            g_formRemRow = N - 1;
-        } else {
-            N--;
-            g_formRemRow = -1;
-        }
     }
     *(volatile int *)(L + 0xac) = N;
     *(void *volatile *)(L + 0xb0) = arr;
@@ -6361,7 +6349,6 @@ static void hook_IMIC(void *mc, int kind)
     if (kind != 0) return;
     g_formRows = 8;
     g_formBenchN = 0;
-    g_formRemRow = -1;
     if (RD(int, mc, MC_MENU) != MENU_FORMATION || !form_parts_ok()) return;
     void *game = game_inst();
     if (!form_bench_ok(game)) return;
@@ -6384,7 +6371,6 @@ static void form_truncate(void *mc)
 {
     g_formRows = 8;
     g_formBenchN = 0;
-    g_formRemRow = -1;
     u8 *L = form_list(mc);
     if (!L) return;
     int n = RD(int, L, 0xac);
@@ -6444,11 +6430,6 @@ static void form_swap(void *mc, void *game, int slot, int k, int curRow)
     if (slot < 0 || slot > 7 || k < 0 || k >= g_formBenchN) return;
     int id = g_formBench[k];
     void *field = (void *)((uintptr_t)game + G_FIELD);
-    if (p_GetMemberID(game, slot) < 0) {   /* 1.1.19: 空き枠へ入れるときは先頭の空きへ（途中に空きを作らない） */
-        for (slot = 0; slot < 8 && p_GetMemberID(game, slot) >= 0; slot++) ;
-        if (slot > 7) return;
-        curRow = slot;
-    }
     int before = p_GetMemberID(game, slot);
     p_SetPartyMember(field, slot, -1, 0);
     u8 *m = (u8 *)((uintptr_t)game + G_MEMBERS + (uintptr_t)id * 0x4c4);
@@ -6463,72 +6444,6 @@ static void form_swap(void *mc, void *game, int slot, int k, int curRow)
     }
     bench_save();
     form_rebuild(mc, game, curRow);
-}
-
-/* 1.1.19: パーティの途中の空きを前へ詰める。メニュー（装備・魔法など）は先頭から隙間なく並んでいる前提で人を数える。
-   全部の枠を空けてから入れ直す（SetPartyMember は同じ人の二重登録を断る）。詰めたら 1 */
-static int form_compact(void *game)
-{
-    void *field = (void *)((uintptr_t)game + G_FIELD);
-    int ids[8], rows[8], n = 0, hole = 0, empty = 0;
-    for (int s = 0; s < 8; s++) {
-        int id = p_GetMemberID(game, s);
-        if (id < 0 || id >= 24) { empty = 1; continue; }
-        if (empty) hole = 1;
-        ids[n] = id;
-        rows[n] = RD(int, (u8 *)((uintptr_t)game + G_MEMBERS + (uintptr_t)id * 0x4c4), MS_ROW);
-        n++;
-    }
-    if (!hole) return 0;
-    for (int s = 0; s < 8; s++) p_SetPartyMember(field, s, -1, 0);
-    for (int k = 0; k < n; k++) p_SetPartyMember(field, k, ids[k], rows[k]);
-    LOGI("form: compacted to %d", n);
-    return 1;
-}
-
-/* 1.1.19: パーティの枠 slot の人を控えへ外す（入れ替えなし）。後ろの人は前へ詰まる。
-   断る場合：最後の1人、外したあと先頭の5人に戦える人（戦闘不能・石化でない人）が残らない、控えの行がいっぱい */
-static int form_remove(void *mc, void *game, int slot)
-{
-    int id = slot >= 0 && slot < 8 ? p_GetMemberID(game, slot) : -1;
-    if (id < 0 || id >= 24) return 0;
-    int cnt = 0, alive = 0;
-    for (int s = 0; s < 8; s++) {
-        int i = p_GetMemberID(game, s);
-        if (i < 0 || i >= 24 || s == slot) continue;
-        if (cnt < 5 && !(RD(u8, (u8 *)((uintptr_t)game + G_MEMBERS + (uintptr_t)i * 0x4c4), 0x120) & 0xc0)) alive = 1;   /* 0x80 戦闘不能、0x40 石化 */
-        cnt++;
-    }
-    if (!cnt || !alive || g_formBenchN >= FORM_BENCH_MAX) {
-        LOGI("form: remove slot %d refused (left %d, alive %d, bench %d)", slot, cnt, alive, g_formBenchN);
-        return 0;
-    }
-    p_SetPartyMember((void *)((uintptr_t)game + G_FIELD), slot, -1, 0);
-    form_compact(game);
-    /* 控えの並びの先頭へ */
-    if (g_benchCustomN < 0) bench_load();
-    if (g_benchCustomN < 24) {
-        for (int j = g_benchCustomN; j > 0; j--) g_benchCustom[j] = g_benchCustom[j - 1];
-        g_benchCustom[0] = (signed char)id;
-        g_benchCustomN++;
-    }
-    bench_save();
-    LOGI("form: removed %d from slot %d (party %d)", id, slot, cnt);
-    form_rebuild(mc, game, slot < cnt ? slot : cnt - 1);
-    return 1;
-}
-
-/* 1.1.19: ゲームの入れ替え（パーティの人を空き枠へ動かす）で途中に空きができたら詰める */
-static void form_holes(void *mc)
-{
-    if (g_formRows <= 8 || RD(int, mc, MC_MENU) != MENU_FORMATION || RD(int, mc, MC_FORMSEL) != 0) return;
-    void *game = game_inst();
-    if (!game || !form_parts_ok() || !form_compact(game)) return;
-    int row = RD(int, mc, MC_FORMCUR), cnt = 0;
-    for (int s = 0; s < 8; s++) if (p_GetMemberID(game, s) >= 0) cnt++;
-    if (row >= cnt) row = cnt - 1;
-    if (row < 0) row = 0;
-    form_rebuild(mc, game, row);
 }
 
 /* v4.04: 控え同士の並べ替え（行 r1 と r2、どちらも 8 以上） */
@@ -6566,17 +6481,6 @@ static int form_tap(void *mc)
         return 1;
     }
     if (row < 0 || row >= g_formRows) return 0;
-    if (row == g_formRemRow) {                            /* 1.1.19: 空の行。パーティの人を選んでいれば控えへ外す */
-        *(volatile int *)((uintptr_t)w + 0x40) = 0;
-        if (mode == 1 && pick >= 0 && pick < 8 && form_remove(mc, game, pick)) {
-            if (p_ReserveSE) p_ReserveSE((void *)((uintptr_t)game + 0xb0), 1);
-            return 1;
-        }
-        *(volatile int *)((uintptr_t)mc + MC_FORMSEL) = 0;
-        *(volatile int *)((uintptr_t)mc + MC_FORMPICK) = -1;
-        if (g_origRW) hook_RW(mc, 1, 1); else p_ResetWidget(mc, 1, 1);
-        return 1;
-    }
     if (row < 8 && !(mode == 1 && pick >= 8)) return 0;   /* パーティの中だけ：ゲームに任せる */
     *(volatile int *)((uintptr_t)w + 0x40) = 0;
     if (p_ReserveSE) p_ReserveSE((void *)((uintptr_t)game + 0xb0), 1);
@@ -6610,6 +6514,103 @@ static void form_after(void *mc)
         r[0xb9] = (u8)(mode == 1 && pick == i);
         r[0xbb] = 0;
     }
+}
+
+/* ---------- 1.1.20: 戦闘に出さない枠 ----------
+   先頭の5枠のそれぞれに「戦闘に出さない」の印を付けられる（files/fflmod_rest.txt に枠のビットで保存。印は枠の位置に付く）。
+   戦闘がパーティを読むのは BattleClass::InitBtlPlayerParam だけで、枠 i の人を行動データ i（＝立ち位置 i）に入れ、
+   空き枠（-1）は飛ばす。その間だけ印の枠を -1 に見せ、終わったら戻す。パーティのデータは変えない。
+   物語が出るメンバーを決めている戦闘（BattleClass +0x7de8+0xdd0 の一覧がある）と、
+   出す枠に戦える人（戦闘不能 0x80・石化 0x40 でない人）がいないときは、印を無視する。
+   編成画面：カーソルの行で L2/R2 を押すと切り替え。印の行は6人目以降と同じ暗い色（行 +0xbb=0） */
+#define OFF_IBPP_FUNC 0x399798UL      /* BattleClass::InitBtlPlayerParam() */
+#define OFF_IBPP_GOT  0x45e2b8UL
+#define REST_FILE "/storage/emulated/0/Android/data/com.square_enix.android_googleplay.ffl_gp/files/fflmod_rest.txt"
+typedef void (*IbppFn)(void *bc);
+static IbppFn g_origIbpp;
+static int g_rest = -1;               /* 枠 0〜4 のビット。-1=まだ読んでいない */
+
+static void rest_load(void)
+{
+    g_rest = 0;
+    int fd = open(REST_FILE, 0);
+    if (fd < 0) return;
+    char b[8];
+    long r = read(fd, b, sizeof(b));
+    close(fd);
+    int v = 0, any = 0;
+    for (long i = 0; i < r && b[i] >= '0' && b[i] <= '9'; i++) { v = v * 10 + (b[i] - '0'); any = 1; }
+    if (any) g_rest = v & 0x1f;
+    LOGI("rest: loaded %x", g_rest);
+}
+
+static void rest_save(void)
+{
+    char b[4];
+    int p = 0, v = g_rest & 0x1f;
+    if (v >= 10) b[p++] = (char)('0' + v / 10);
+    b[p++] = (char)('0' + v % 10);
+    b[p++] = '\n';
+    int fd = open(REST_FILE, 0x241 /* O_WRONLY|O_CREAT|O_TRUNC */, 0660);
+    if (fd < 0) { LOGE("rest: cannot save"); return; }
+    if (write(fd, b, p) != p) LOGE("rest: write failed");
+    close(fd);
+}
+
+/* 印が mask のとき、出す枠（0〜4）に戦える人がいるか */
+static int rest_alive(void *game, const int *ids, int mask)
+{
+    for (int s = 0; s < 5; s++) {
+        if ((mask >> s) & 1) continue;
+        int id = ids[s];
+        if (id < 0 || id >= 24) continue;
+        if (!(RD(u8, (u8 *)((uintptr_t)game + 0x1a180 + (uintptr_t)id * 0x4c4), 0x120) & 0xc0)) return 1;
+    }
+    return 0;
+}
+
+static void hook_Ibpp(void *bc)
+{
+    if (g_rest < 0) rest_load();
+    void *game = game_inst();
+    int *ids = (g_rest && game && p_GetMemberIDList) ? p_GetMemberIDList(game) : 0;
+    if (!ids || !bc || RDP(bc, 0x7de8 + 0xdd0) || !rest_alive(game, ids, g_rest)) {
+        if (ids) LOGI("rest: %x ignored for this battle", g_rest);
+        g_origIbpp(bc);
+        return;
+    }
+    int keep[5];
+    for (int s = 0; s < 5; s++) {
+        keep[s] = ids[s];
+        if ((g_rest >> s) & 1) ids[s] = -1;
+    }
+    g_origIbpp(bc);
+    for (int s = 0; s < 5; s++) ids[s] = keep[s];
+    LOGI("rest: battle without slots %x", g_rest);
+}
+
+static void rest_form(void *mc, int trig)
+{
+    if (!g_origIbpp || RD(int, mc, MC_MENU) != MENU_FORMATION) return;
+    if (g_rest < 0) rest_load();
+    u8 *L = form_list(mc);
+    if (!L) return;
+    void *game = game_inst();
+    if (trig && game && p_GetMemberIDList && g_curC.item == (void *)L && g_curC.sub >= 0 && g_curC.sub < 5 &&
+        g_frame - g_curFrame <= 5 && RD(int, mc, MC_FORMSEL) == 0) {
+        int nv = g_rest ^ (1 << g_curC.sub);
+        if (!((nv >> g_curC.sub) & 1) || rest_alive(game, p_GetMemberIDList(game), nv)) {
+            g_rest = nv;
+            rest_save();
+            if (p_ReserveSE) p_ReserveSE((void *)((uintptr_t)game + 0xb0), 1);
+            LOGI("rest: slot %d -> %x", g_curC.sub, g_rest);
+        } else LOGI("rest: slot %d refused (nobody left to fight)", g_curC.sub);
+    }
+    int n = RD(int, L, 0xac);
+    u8 **rows = (u8 **)RDP(L, 0xb0);
+    if (!rows) return;
+    for (int i = 0; i < 5 && i < n; i++)
+        if (rows[i]) rows[i][0xbb] = (u8)!((g_rest >> i) & 1);
 }
 
 /* ---------- 差し込み ---------- */
@@ -6894,6 +6895,7 @@ void Java_com_square_1enix_android_1googleplay_ffl_1gp_FFLMod_install(void *env,
         { OFF_DMI_GOT,      OFF_DMI_FUNC,      (uintptr_t)hook_Dmi,        (void **)&g_origDmi,     "DrawMenuItem", 0 },
         { OFF_SHOP_GOT,     OFF_SHOP_FUNC,     (uintptr_t)hook_Shop,       (void **)&g_origShop,    "ScriptShop", 0 },
         { OFF_SENC_GOT,     OFF_SENC_FUNC,     (uintptr_t)hook_SEnc,       (void **)&g_origSEnc,    "ScriptEncount", 0 },
+        { OFF_IBPP_GOT,     OFF_IBPP_FUNC,     (uintptr_t)hook_Ibpp,       (void **)&g_origIbpp,    "InitBtlPlayerParam", 0 },
         /* 1.0-pre3: 本当のワイド表示（末尾の9つ。SetViewPort［22］と合わせて全部そろったときだけ入れる） */
         { OFF_MSVP_GOT,     OFF_MSVP_FUNC,     (uintptr_t)hook_MSVP,       (void **)&g_origMSVP,    "MainScene::SetViewPort", 0 },
         { OFF_S2DM_GOT,     OFF_S2DM_FUNC,     (uintptr_t)hook_S2DM,       (void **)&g_origS2DM,    "Set2DModeMatrix", 0 },
