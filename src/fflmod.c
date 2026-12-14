@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.18"
+#define FFLMOD_VERSION "1.1.19"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -943,14 +943,29 @@ static void cursor_tick(void)
 
     const Cand *cur = 0;
 
+    /* 1.1.19: マス目の一覧が持っている「選ばれているマス」（JobsMenuListControl +0xf8。作りたては 0、
+       ゲームが記憶の位置を決めると SetFirstSelectID がそこへ書く。画面に出るゲームのカーソルの位置）。
+       SetFirstSelectID を聞いて1回だけ渡す first_sel が外れても、ここから読めば必ず合う */
+#define GAME_SEL(cc) do { \
+        const Cand *gs_ = (cc); \
+        if (gs_ && gs_->list == 1 && gs_->sub >= 0) { \
+            int sel_ = RD(int, gs_->item, 0xf8); \
+            if (sel_ >= 0 && sel_ != gs_->sub) \
+                for (int k_ = 0; k_ < n; k_++) \
+                    if (c[k_].item == gs_->item && c[k_].sub == sel_) { (cc) = &c[k_]; break; } \
+        } \
+    } while (0)
+
     /* 戦闘コマンド欄の中身（＝誰の番か）が変わったら、「たたかう」に戻す。
        中身は各マスの文字列ポインタから作った指紋で見分ける */
     {
         int bigCnt = 0;
         const Cand *big = biggest_list_first(c, n, 0, &bigCnt);
         unsigned sig = (big && bigCnt >= 3) ? big->sig : 0;
-        if (sig && sig != g_cmdSig)
+        if (sig && sig != g_cmdSig) {
             cur = first_sel(c, n, big);  /* コマンド欄が出た／中身が変わった（記憶の設定なら前回のコマンドから） */
+            GAME_SEL(cur);
+        }
         g_cmdSig = sig;
     }
 
@@ -1242,6 +1257,19 @@ static void cursor_tick(void)
         if (t) { cur = t; g_jobWant = 0; g_jobWantWait = 0; }
         else if (++g_jobWantWait > 15) { g_jobWant = 0; g_jobWantWait = 0; }
     }
+    /* 1.1.19: カーソルが別のマス目の一覧へ置かれた（方向キーで入ったのではなく、画面が変わって置き直された）：
+       ゲームのカーソルと同じマスへ。戦闘の技の一覧で、ゲームは記憶の位置にいるのに汎用カーソルだけ左上へ戻ることがあった */
+    if (cur->list == 1 && cur->item != g_curC.item) {
+        const Cand *was = cur;
+        GAME_SEL(cur);
+        static unsigned selLog;
+        if (g_frame - selLog > 10) {
+            selLog = g_frame;
+            LOGI("cur: list %d cells -> %d (placed %d, game %d, new %d sig %x)", RD(int, cur->item, 0xc0), cur->sub, was->sub,
+                 RD(int, cur->item, 0xf8), newW != 0, g_cmdSig);
+        }
+    }
+#undef GAME_SEL
     static const int dirs[4] = { K_UP, K_DOWN, K_LEFT, K_RIGHT };
     for (int i = 0; i < 4; i++) {
         if (g_rep & dirs[i]) {
@@ -1756,11 +1784,13 @@ static int bench_in_party(void *game, int id, int except)
 #define MC_FORMWIDGET 0xc10           /* 編成の一覧の部品 */
 static int form_tap(void *mc);
 static void form_after(void *mc);
+static void form_holes(void *mc);
 static void hook_Form(void *mc)
 {
     g_benchTrig = 0;                  /* v4.02: L2/R2 で回す入れ替えはやめた */
     form_tap(mc);
     g_origForm(mc);
+    form_holes(mc);
     form_after(mc);
 }
 
@@ -5985,6 +6015,7 @@ static SetAnimeIDFn p_SetAnimeID;
 static WGetItemFn p_WGetItem;
 static SelParamFn p_SelParam;
 static int g_formRows = 8;            /* 今の一覧の行数 */
+static int g_formRemRow = -1;         /* 1.1.19: 「はずす」用の空の行（一覧の最後）。なければ -1 */
 static signed char g_formBench[FORM_BENCH_MAX];   /* 控えの行のキャラ番号 */
 static int g_formBenchN;
 
@@ -6096,7 +6127,7 @@ static void form_add_bench(void *mc, void *game)
     if (h < 1.0f) return;
     /* 控え：パーティにいない人。v4.04: 並べ替えた順（files/fflmod_bench.txt）を先に、残りを決まった順で */
     bench_build(game);
-    int N = 8 + g_formBenchN;
+    int N = 8 + g_formBenchN + 1;     /* 1.1.19: 最後に空の行（パーティの人を選んでからここを選ぶと控えへ外す） */
     void **arr = (void **)p_Znam((unsigned long)N * 8);
     if (!arr) return;
     for (int i = 0; i < 8; i++) arr[i] = old[i];
@@ -6115,6 +6146,18 @@ static void form_add_bench(void *mc, void *game)
         p_MemberItemCtor(it, m, anm, (int)x, (int)((8 + k) * h), (int)w, (int)h);
         ((u8 *)it)[0xbb] = 0;   /* v4.03: 6行目より下と同じ暗い色（InitMenuItemCtrlSelectParam は8行目までしか消さない） */
         arr[8 + k] = it;
+    }
+    {   /* 空の行：ゲームが空き枠に作る行と同じく、メンバーなしの JobsMenuMemberInfoItem（枠だけ描かれる） */
+        void *it = p_Znwm(0xc0);
+        if (it) {
+            p_MemberItemCtor(it, 0, 0, (int)x, (int)((N - 1) * h), (int)w, (int)h);
+            ((u8 *)it)[0xbb] = 0;
+            arr[N - 1] = it;
+            g_formRemRow = N - 1;
+        } else {
+            N--;
+            g_formRemRow = -1;
+        }
     }
     *(volatile int *)(L + 0xac) = N;
     *(void *volatile *)(L + 0xb0) = arr;
@@ -6318,6 +6361,7 @@ static void hook_IMIC(void *mc, int kind)
     if (kind != 0) return;
     g_formRows = 8;
     g_formBenchN = 0;
+    g_formRemRow = -1;
     if (RD(int, mc, MC_MENU) != MENU_FORMATION || !form_parts_ok()) return;
     void *game = game_inst();
     if (!form_bench_ok(game)) return;
@@ -6340,6 +6384,7 @@ static void form_truncate(void *mc)
 {
     g_formRows = 8;
     g_formBenchN = 0;
+    g_formRemRow = -1;
     u8 *L = form_list(mc);
     if (!L) return;
     int n = RD(int, L, 0xac);
@@ -6399,6 +6444,11 @@ static void form_swap(void *mc, void *game, int slot, int k, int curRow)
     if (slot < 0 || slot > 7 || k < 0 || k >= g_formBenchN) return;
     int id = g_formBench[k];
     void *field = (void *)((uintptr_t)game + G_FIELD);
+    if (p_GetMemberID(game, slot) < 0) {   /* 1.1.19: 空き枠へ入れるときは先頭の空きへ（途中に空きを作らない） */
+        for (slot = 0; slot < 8 && p_GetMemberID(game, slot) >= 0; slot++) ;
+        if (slot > 7) return;
+        curRow = slot;
+    }
     int before = p_GetMemberID(game, slot);
     p_SetPartyMember(field, slot, -1, 0);
     u8 *m = (u8 *)((uintptr_t)game + G_MEMBERS + (uintptr_t)id * 0x4c4);
@@ -6413,6 +6463,72 @@ static void form_swap(void *mc, void *game, int slot, int k, int curRow)
     }
     bench_save();
     form_rebuild(mc, game, curRow);
+}
+
+/* 1.1.19: パーティの途中の空きを前へ詰める。メニュー（装備・魔法など）は先頭から隙間なく並んでいる前提で人を数える。
+   全部の枠を空けてから入れ直す（SetPartyMember は同じ人の二重登録を断る）。詰めたら 1 */
+static int form_compact(void *game)
+{
+    void *field = (void *)((uintptr_t)game + G_FIELD);
+    int ids[8], rows[8], n = 0, hole = 0, empty = 0;
+    for (int s = 0; s < 8; s++) {
+        int id = p_GetMemberID(game, s);
+        if (id < 0 || id >= 24) { empty = 1; continue; }
+        if (empty) hole = 1;
+        ids[n] = id;
+        rows[n] = RD(int, (u8 *)((uintptr_t)game + G_MEMBERS + (uintptr_t)id * 0x4c4), MS_ROW);
+        n++;
+    }
+    if (!hole) return 0;
+    for (int s = 0; s < 8; s++) p_SetPartyMember(field, s, -1, 0);
+    for (int k = 0; k < n; k++) p_SetPartyMember(field, k, ids[k], rows[k]);
+    LOGI("form: compacted to %d", n);
+    return 1;
+}
+
+/* 1.1.19: パーティの枠 slot の人を控えへ外す（入れ替えなし）。後ろの人は前へ詰まる。
+   断る場合：最後の1人、外したあと先頭の5人に戦える人（戦闘不能・石化でない人）が残らない、控えの行がいっぱい */
+static int form_remove(void *mc, void *game, int slot)
+{
+    int id = slot >= 0 && slot < 8 ? p_GetMemberID(game, slot) : -1;
+    if (id < 0 || id >= 24) return 0;
+    int cnt = 0, alive = 0;
+    for (int s = 0; s < 8; s++) {
+        int i = p_GetMemberID(game, s);
+        if (i < 0 || i >= 24 || s == slot) continue;
+        if (cnt < 5 && !(RD(u8, (u8 *)((uintptr_t)game + G_MEMBERS + (uintptr_t)i * 0x4c4), 0x120) & 0xc0)) alive = 1;   /* 0x80 戦闘不能、0x40 石化 */
+        cnt++;
+    }
+    if (!cnt || !alive || g_formBenchN >= FORM_BENCH_MAX) {
+        LOGI("form: remove slot %d refused (left %d, alive %d, bench %d)", slot, cnt, alive, g_formBenchN);
+        return 0;
+    }
+    p_SetPartyMember((void *)((uintptr_t)game + G_FIELD), slot, -1, 0);
+    form_compact(game);
+    /* 控えの並びの先頭へ */
+    if (g_benchCustomN < 0) bench_load();
+    if (g_benchCustomN < 24) {
+        for (int j = g_benchCustomN; j > 0; j--) g_benchCustom[j] = g_benchCustom[j - 1];
+        g_benchCustom[0] = (signed char)id;
+        g_benchCustomN++;
+    }
+    bench_save();
+    LOGI("form: removed %d from slot %d (party %d)", id, slot, cnt);
+    form_rebuild(mc, game, slot < cnt ? slot : cnt - 1);
+    return 1;
+}
+
+/* 1.1.19: ゲームの入れ替え（パーティの人を空き枠へ動かす）で途中に空きができたら詰める */
+static void form_holes(void *mc)
+{
+    if (g_formRows <= 8 || RD(int, mc, MC_MENU) != MENU_FORMATION || RD(int, mc, MC_FORMSEL) != 0) return;
+    void *game = game_inst();
+    if (!game || !form_parts_ok() || !form_compact(game)) return;
+    int row = RD(int, mc, MC_FORMCUR), cnt = 0;
+    for (int s = 0; s < 8; s++) if (p_GetMemberID(game, s) >= 0) cnt++;
+    if (row >= cnt) row = cnt - 1;
+    if (row < 0) row = 0;
+    form_rebuild(mc, game, row);
 }
 
 /* v4.04: 控え同士の並べ替え（行 r1 と r2、どちらも 8 以上） */
@@ -6450,6 +6566,17 @@ static int form_tap(void *mc)
         return 1;
     }
     if (row < 0 || row >= g_formRows) return 0;
+    if (row == g_formRemRow) {                            /* 1.1.19: 空の行。パーティの人を選んでいれば控えへ外す */
+        *(volatile int *)((uintptr_t)w + 0x40) = 0;
+        if (mode == 1 && pick >= 0 && pick < 8 && form_remove(mc, game, pick)) {
+            if (p_ReserveSE) p_ReserveSE((void *)((uintptr_t)game + 0xb0), 1);
+            return 1;
+        }
+        *(volatile int *)((uintptr_t)mc + MC_FORMSEL) = 0;
+        *(volatile int *)((uintptr_t)mc + MC_FORMPICK) = -1;
+        if (g_origRW) hook_RW(mc, 1, 1); else p_ResetWidget(mc, 1, 1);
+        return 1;
+    }
     if (row < 8 && !(mode == 1 && pick >= 8)) return 0;   /* パーティの中だけ：ゲームに任せる */
     *(volatile int *)((uintptr_t)w + 0x40) = 0;
     if (p_ReserveSE) p_ReserveSE((void *)((uintptr_t)game + 0xb0), 1);
