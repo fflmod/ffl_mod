@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.26"
+#define FFLMOD_VERSION "1.1.27"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -2094,13 +2094,19 @@ static void world_map_patch(unsigned char *d)
 static void world_pal(u8 *r)
 {
     void *game = game_inst();
-    if (world_mode(game) != 2 || RD(int, game, G_CHAPTER) != 11 || g_curMap != 2100) return;
+    int mode = world_mode(game);
+    if (!mode) return;
     unsigned h = 0x811c9dc5u;
     for (int i = 0; i < 1024; i++) h = (h ^ r[4 + i]) * 0x01000193u;
-    const unsigned char *np = h == MC15_PAL_FNV ? k_worldPal15 : h == MC16_PAL_FNV ? k_worldPal16 : 0;
+    const unsigned char *np = 0;
+    if (mode == 2 && RD(int, game, G_CHAPTER) == 11 && g_curMap == 2100)
+        np = h == MC15_PAL_FNV ? k_worldPal15 : h == MC16_PAL_FNV ? k_worldPal16 : 0;
+    else if (mode == 1)      /* 1.1.27: 闇の色しかない素材（ハガクレ・マタギ・ツキミの森・修練の塔の外・アウレ）を光の色に */
+        np = h == MC26_PAL_FNV ? k_worldPal26L : h == MC27_PAL_FNV ? k_worldPal27L :
+             h == MC28_PAL_FNV ? k_worldPal28L : h == MC29_PAL_FNV ? k_worldPal29L : 0;
     if (!np) return;
     for (int i = 0; i < 1024; i++) r[4 + i] = np[i];
-    LOGI("world: harmonia palette %s -> dark", h == MC15_PAL_FNV ? "mc15" : "mc16");
+    LOGI("world: palette %08x -> %s (map %d)", h, mode == 1 ? "light" : "dark", g_curMap);
 }
 
 static int heroes_together(void *game)
@@ -3618,6 +3624,20 @@ static const char *hook_Gmd1(void *field, int id)
 {
     const char *t = world_msg(field, id);
     return t ? t : g_origGmd1(field, id);
+}
+/* 1.1.27: 終章・前編の世界地図の名前（名前の表の 338「黄昏の世界」）を、姿に合わせて 303「光の世界」・146「闇の世界」にする。
+   メニューの表示（DrawMainMenu）も、地図に入ったときの名前（DrawMapName）も GetMapName を通る */
+#define OFF_GMAPNAME_FUNC  0x3e7b1cUL    /* GameClass::GetMapName(int) */
+#define OFF_GMAPNAME_GOT   0x45f7f0UL
+typedef const char *(*GMapNameFn)(void *game, int id);
+static GMapNameFn g_origGMapName;
+static const char *hook_GMapName(void *game, int id)
+{
+    if (id == 338) {
+        int m = world_mode(game_inst());
+        if (m == 1) id = 303; else if (m == 2) id = 146;
+    }
+    return g_origGMapName(game, id);
 }
 /* 1.1.26: メッセージを出すとき、ゲームは話し手の名前も同じ番号で引く（GetMessageNameData。表は FieldClass+0x388）。
    こちらの番号では表の外を読んで落ちるので、名前なし（kind≠0 のときと同じ空の文字列）を返させる */
@@ -7289,6 +7309,7 @@ void Java_com_square_1enix_android_1googleplay_ffl_1gp_FFLMod_install(void *env,
         { OFF_GMD1_GOT,     OFF_GMD1_FUNC,     (uintptr_t)hook_Gmd1,       (void **)&g_origGmd1,    "GetMessageData", 0 },
         { OFF_GMD2_GOT,     OFF_GMD2_FUNC,     (uintptr_t)hook_Gmd2,       (void **)&g_origGmd2,    "GetMessageData2", 0 },
         { OFF_GMN_GOT,      OFF_GMN_FUNC,      (uintptr_t)hook_Gmn,        (void **)&g_origGmn,     "GetMessageNameData", 0 },
+        { OFF_GMAPNAME_GOT, OFF_GMAPNAME_FUNC, (uintptr_t)hook_GMapName,   (void **)&g_origGMapName, "GetMapName", 0 },
         { OFF_LOADMI_GOT,   OFF_LOADMI_FUNC,   (uintptr_t)hook_LoadMI,     (void **)&g_origLoadMI,  "LoadMapInfo", 0 },
         { OFF_LOADMAP_GOT,  OFF_LOADMAP_FUNC,  (uintptr_t)hook_LoadMap,    (void **)&g_origLoadMap, "LoadMap", 0 },
         { OFF_CMP_GOT,      OFF_CMP_FUNC,      (uintptr_t)hook_CMP,        (void **)&g_origCMP,     "CheckMovePass", 0 },
