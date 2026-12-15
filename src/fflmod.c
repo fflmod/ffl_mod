@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.20"
+#define FFLMOD_VERSION "1.1.21"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -6613,6 +6613,49 @@ static void rest_form(void *mc, int trig)
         if (rows[i]) rows[i][0xbb] = (u8)!((g_rest >> i) & 1);
 }
 
+/* 1.1.21: Ｆアビリティの閃き（BattleClass::CheckInvokeFusion(BTLACT&, int 種類, int 番号)）。
+   表は GameClass+0x4ddf8（12バイトずつ、+0 覚える技、+2 確率/256）、数は +0x4ddf0。
+   光と闇の8人のうち、行動する本人がまだ覚えておらず、ほかの誰か（控えも含む）が覚えているものは、
+   呼ぶ間だけ確率を 255 にする。外れたら（1/256）、それ以外の確率を 0 にしてもう一度だけ呼ぶ。終わったら元に戻す。
+   元の2つの技の条件（片方を使い、もう片方も本人が使える）はゲームのまま */
+#define OFF_CIF_FUNC 0x3a2028UL
+#define OFF_CIF_GOT  0x45eba0UL
+#define G_FUSION_N   0x4ddf0
+#define G_FUSION     0x4ddf8
+typedef int (*CifFn)(void *bc, u8 *act, int type, int id);
+static CifFn g_origCif;
+static int hook_Cif(void *bc, u8 *act, int type, int id)
+{
+    u8 *g = (u8 *)game_inst();
+    u8 *m = act ? (u8 *)RDP(act, 8) : 0;
+    u8 *tab = g ? (u8 *)RDP(g, G_FUSION) : 0;
+    int n = g ? RD(int, g, G_FUSION_N) : 0;
+    int self = m ? (signed char)m[0x30] : -1;
+    if (!tab || n < 1 || n > 64 || self < 0 || self > 7 || m != member_at(g, self))
+        return g_origCif(bc, act, type, id);
+    u8 saved[64], up[64];
+    int any = 0;
+    for (int k = 0; k < n; k++) {
+        int res = RD(short, tab, k * 12);
+        saved[k] = tab[k * 12 + 2];
+        up[k] = 0;
+        if (res < 1 || res > 255 || !saved[k] || bit_get(m + MS_MAGIC, res)) continue;
+        for (int i = 0; i < 8 && !up[k]; i++)
+            if (i != self && bit_get(member_at(g, i) + MS_MAGIC, res)) up[k] = 1;
+        if (up[k]) { tab[k * 12 + 2] = 255; any = 1; }
+    }
+    int r = g_origCif(bc, act, type, id);
+    if (r <= 0 && any) {
+        for (int k = 0; k < n; k++) if (!up[k]) tab[k * 12 + 2] = 0;
+        r = g_origCif(bc, act, type, id);
+    }
+    for (int k = 0; k < n; k++) tab[k * 12 + 2] = saved[k];
+    if (r > 0)
+        for (int k = 0; k < n; k++)
+            if (up[k] && RD(short, tab, k * 12) == r) { LOGI("fusion: member %d learns %d (someone else already has it)", self, r); break; }
+    return r;
+}
+
 /* ---------- 差し込み ---------- */
 
 static int patch_slot(uintptr_t slot, uintptr_t value)
@@ -6896,6 +6939,7 @@ void Java_com_square_1enix_android_1googleplay_ffl_1gp_FFLMod_install(void *env,
         { OFF_SHOP_GOT,     OFF_SHOP_FUNC,     (uintptr_t)hook_Shop,       (void **)&g_origShop,    "ScriptShop", 0 },
         { OFF_SENC_GOT,     OFF_SENC_FUNC,     (uintptr_t)hook_SEnc,       (void **)&g_origSEnc,    "ScriptEncount", 0 },
         { OFF_IBPP_GOT,     OFF_IBPP_FUNC,     (uintptr_t)hook_Ibpp,       (void **)&g_origIbpp,    "InitBtlPlayerParam", 0 },
+        { OFF_CIF_GOT,      OFF_CIF_FUNC,      (uintptr_t)hook_Cif,        (void **)&g_origCif,     "CheckInvokeFusion", 0 },
         /* 1.0-pre3: 本当のワイド表示（末尾の9つ。SetViewPort［22］と合わせて全部そろったときだけ入れる） */
         { OFF_MSVP_GOT,     OFF_MSVP_FUNC,     (uintptr_t)hook_MSVP,       (void **)&g_origMSVP,    "MainScene::SetViewPort", 0 },
         { OFF_S2DM_GOT,     OFF_S2DM_FUNC,     (uintptr_t)hook_S2DM,       (void **)&g_origS2DM,    "Set2DModeMatrix", 0 },
