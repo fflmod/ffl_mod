@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.21"
+#define FFLMOD_VERSION "1.1.22"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -1992,6 +1992,34 @@ static void guest_tick(void)
         if (*lk & k_eqUnlockAlways[k].clear) {
             LOGI("guest: member %d equip lock %x -> %x", k_eqUnlockAlways[k].member, *lk, *lk & ~(unsigned)k_eqUnlockAlways[k].clear);
             *lk &= ~(unsigned)k_eqUnlockAlways[k].clear;
+        }
+    }
+    /* 1.1.22: イベントが4人を名指しして覚えさせる技（命令 0x0e の1人ずつの形）。ジョブの統合で反対の側がそのジョブに就いても
+       覚えないので、元の側の誰かが覚えていたら反対の側の4人にも覚えさせる（コマンドが無ければ使えない）。
+       闇の4人から光へ：必中 147、ケアルワルツ 127、剣の舞 136、かとん 67、すいとん 68、らいじん 69、エンダーク 250。
+       光の4人から闇へ：チャージ 220、バライト 240。ホーリー・メテオは 1.1.10 の形のまま */
+    {
+        static const u8 fromDark[] = { 147, 127, 136, 67, 68, 69, 250 }, fromLight[] = { 220, 240 };
+        for (int side = 0; side < 2; side++) {
+            const u8 *t = side ? fromLight : fromDark;
+            int n = side ? (int)sizeof(fromLight) : (int)sizeof(fromDark);
+            int src = side ? 0 : 4, dst = side ? 4 : 0;
+            int ch[4] = { 0, 0, 0, 0 };
+            for (int i = 0; i < n; i++) {
+                int any = 0;
+                for (int k = 0; k < 4; k++) any |= bit_get(member_at(game, src + k) + MS_MAGIC, t[i]);
+                if (!any) continue;
+                for (int k = 0; k < 4; k++) {
+                    u8 *m = member_at(game, dst + k);
+                    if ((signed char)m[0x30] != dst + k || (m[MS_SIDE] != 1 && m[MS_SIDE] != 2)) continue;
+                    ch[k] += bit_set(m + MS_MAGIC, t[i], 1);
+                }
+            }
+            for (int k = 0; k < 4; k++)
+                if (ch[k]) {
+                    refresh_member(game, member_at(game, dst + k));
+                    LOGI("skills: member %d learned %d skill(s) of the other side", dst + k, ch[k]);
+                }
         }
     }
     if (!on) return;
