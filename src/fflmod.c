@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.24"
+#define FFLMOD_VERSION "1.1.25"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -1957,9 +1957,21 @@ static int bit_set(u8 *b, int i, int on)
 #define WORLD_BIT_L    135
 #define WORLD_BIT_D    136
 static int g_sjis;
+/* 1.1.25: 終章・前編で入る個別の場所の多くは、元の章（0〜10）のファイルに黄昏用のコピーとして入っている
+   （出入口が章の番号を書き換えて行き来する）。そのあいだも姿を効かせるため、章 0〜10 でも
+   「黄昏の章を終えた」印（命令 FLAG の組5 の 10 番＝GameClass+0x1a174 の bit10。出入口の出現条件と同じ印）が
+   立っていれば終章の中として扱う */
+#define G_FLAG5        0x1a174
+static int world_in_final(void *game)
+{
+    if (!game) return 0;
+    int ch = RD(int, game, G_CHAPTER);
+    if (ch == 11) return 1;
+    return ch >= 0 && ch <= 10 && ((RD(unsigned, game, G_FLAG5) >> 10) & 1);
+}
 static int world_mode(void *game)
 {
-    if (!game || RD(int, game, G_CHAPTER) != 11) return 0;
+    if (!world_in_final(game)) return 0;
     u8 *m = member_at(game, WORLD_MEMBER) + MS_MAGIC;
     return bit_get(m, WORLD_BIT_L) ? 1 : bit_get(m, WORLD_BIT_D) ? 2 : 0;
 }
@@ -1969,14 +1981,25 @@ static void world_set(void *game, int mode)
     bit_set(m, WORLD_BIT_L, mode == 1);
     bit_set(m, WORLD_BIT_D, mode == 2);
 }
+/* 章11 の地図のうち触らないもの */
 static int world_skip(int map)
 {
     return map == 1100 || (map >= 1000 && map <= 1003) || (map >= 1200 && map <= 1203) ||
            (map >= 1400 && map <= 1403) || map == 1604 || map == 1605;
 }
 /* 曲の番号。mode 1=光 2=闇 */
-static int world_bgm(int map, int v, int mode)
+static int world_bgm(int ch, int map, int v, int mode)
 {
+    if (ch != 11) {
+        if (v == 23) return mode == 1 ? 21 : 22;
+        if (v == 17) {                              /* 黄昏用のコピーの町 → 元の章の町の曲 */
+            if (ch == 5 && map == 310) return 11;                                   /* ドワーフの集落アウレ */
+            if (ch == 7 && (map == 380 || map == 381)) return 18;                   /* 歓楽街ガーデンガーデン */
+            if (ch == 8 && (map == 510 || map == 610 || map == 611 || map == 619)) return 18;   /* 港町バース */
+            if (ch == 9 && map == 510) return 20;                                   /* マタギの村 */
+        }
+        return v;
+    }
     if (world_skip(map)) return v;
     if (v == 23) {
         if (map == 1800) return 19;                 /* 飛竜のすみか */
@@ -1991,22 +2014,27 @@ static int world_bgm(int map, int v, int mode)
     }
     return v;
 }
-/* 素材の番号（a, b）を書き換える。変えたら 1 */
-static int world_chip(int map, unsigned char *c, int mode)
+/* 素材の番号（a, b）を書き換える。変えたら 1。
+   1.1.25: 元の章のファイルにあるコピー（151 地図）が使う黄昏用の色も足した。使うタイルが行き先の素材に
+   そろうことは全地図で確かめてある。32_2・49_2（グルグ火山・灼熱の洞窟）は溶岩の色なので触らない */
+static int world_chip(unsigned char *c, int mode)
 {
     int a = (signed char)c[0], b = c[1], na = a, nb = b, d = mode == 2;
-    if      ((a == 0 || a == 1) && b == 2) nb = d;
+    if      (b == 2 && (a == 0 || a == 1 || a == 2 || a == 5 || a == 9 || a == 12 || a == 44 ||
+                        a == 50 || a == 51 || a == 52 || a == 54)) nb = d;
     else if (a == 70) { na = 13; nb = d ? 1 : (b == 1 ? 2 : 0); }
     else if (a == 71 && b == 0) { na = 14; nb = d; }
     else if (a == 13 && b == 3) nb = d;
-    else if (a == 9 && b == 2 && (map == 1850 || map == 2000)) nb = d;
+    else if (a == 25 && b == 3) nb = d ? 0 : 1;
+    else if (a == 38 && b == 3) nb = d;
+    else if (a == 33 && b == 3) nb = 0;
     else if (a == 67 && b == 0) { na = 2; nb = d; }
     else if (a == 65 && b == 2) { na = 55; nb = d; }
     else if (a == 74 && b == 0) { na = 24; nb = d ? 0 : 1; }
     else if (a == 64 && b == 1) { na = 59; nb = 0; }
     else if (a == 73 && b == 0) { na = 44; nb = d; }
     else if (a == 72 && b == 0) { na = 50; nb = d; }
-    else if ((a == 15 || a == 16 || a == 26 || a == 27) && b == 1) nb = 0;
+    else if ((a == 15 || a == 16 || a == 26 || a == 27 || a == 28 || a == 29 || a == 30 || a == 58) && b == 1) nb = 0;
     if (na == a && nb == b) return 0;
     c[0] = (unsigned char)na; c[1] = (unsigned char)nb;
     return 1;
@@ -2016,7 +2044,9 @@ static void world_map_patch(unsigned char *d)
 {
     void *game = game_inst();
     int mode = world_mode(game);
-    if (!mode || world_skip(g_curMap)) return;
+    if (!mode) return;
+    int wch = RD(int, game, G_CHAPTER);
+    if (wch == 11 && world_skip(g_curMap)) return;
     int W = (d[4] << 8) | d[5], H = (d[6] << 8) | d[7], nl = d[0x15];
     if (W <= 0 || H <= 0 || W > 512 || H > 512 || nl > 8) return;
     unsigned char *ly = d + 0x16, *p = ly + nl * 7;
@@ -2028,27 +2058,29 @@ static void world_map_patch(unsigned char *d)
         if (L[1]) p += W * H;
     }
     int ch = 0;
-    int bgm = world_bgm(g_curMap, d[14], mode);
+    int bgm = world_bgm(wch, g_curMap, d[14], mode);
     if (bgm != d[14]) { d[14] = (unsigned char)bgm; ch++; }
-    if (d[18] == 2) { d[18] = (unsigned char)(mode - 1); ch++; }
-    if (d[19] == 2) { d[19] = (unsigned char)(mode - 1); ch++; }
-    ch += world_chip(g_curMap, p + 6, mode);
-    ch += world_chip(g_curMap, p + 8, mode);
-    if (g_curMap == 1 && W == 255 && H == 250) {
+    int cc = world_chip(p + 6, mode) + world_chip(p + 8, mode);
+    ch += cc;
+    if (wch == 11 || cc) {                          /* 元の章の地図は、色を変えたものだけ戦闘背景も合わせる */
+        if (d[18] == 2) { d[18] = (unsigned char)(mode - 1); ch++; }
+        if (d[19] == 2) { d[19] = (unsigned char)(mode - 1); ch++; }
+    }
+    if (wch == 11 && g_curMap == 1 && W == 255 && H == 250) {
         if (p[10] == 1 && p[11] == 2 && p[12] == 2) { p[12] = (unsigned char)(mode - 1); ch++; }   /* 空の絵 */
         if (p[13] == 0) { p[13] = 1; p[14] = 3; p[15] = 0; ch++; }                                 /* 流れる雲 */
     }
-    static int lastMap = -1, lastMode = -1;
-    if (ch && (lastMap != g_curMap || lastMode != mode)) {
-        lastMap = g_curMap; lastMode = mode;
-        LOGI("world: map %d as %s (%d fields)", g_curMap, mode == 1 ? "light" : "dark", ch);
+    static int lastMap = -1, lastMode = -1, lastCh = -1;
+    if (ch && (lastMap != g_curMap || lastMode != mode || lastCh != wch)) {
+        lastMap = g_curMap; lastMode = mode; lastCh = wch;
+        LOGI("world: map %d/%d as %s (%d fields)", wch, g_curMap, mode == 1 ? "light" : "dark", ch);
     }
 }
 /* ハルモニアの村（地図 2100）の素材は光の色しかない。闇の姿のときだけ、ほどいた直後に作った色へ差し替える */
 static void world_pal(u8 *r)
 {
     void *game = game_inst();
-    if (world_mode(game) != 2 || g_curMap != 2100) return;
+    if (world_mode(game) != 2 || RD(int, game, G_CHAPTER) != 11 || g_curMap != 2100) return;
     unsigned h = 0x811c9dc5u;
     for (int i = 0; i < 1024; i++) h = (h ^ r[4 + i]) * 0x01000193u;
     const unsigned char *np = h == MC15_PAL_FNV ? k_worldPal15 : h == MC16_PAL_FNV ? k_worldPal16 : 0;
@@ -3422,9 +3454,56 @@ static const unsigned char k_riftHdr[0x3f] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x03, 0x03, 0x00, 0x63, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x02, 0x02, 0x02, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00 };
-static const unsigned char k_riftLines[18] = {
-    0x11, 0x03, 0x0a, 0x00, 0x00, 0x02, 0x00, WORLD_WORK, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, (WORLD_MAGIC >> 8) & 0xff, WORLD_MAGIC & 0xff };
+/* 1.1.25: 聞き方をゲームの台本の命令にした（カーポのほころび＝章4 地図300 のイベント 0x1c と同じ流れ）。
+   メッセージ → 選択肢（今と違う2つの姿・やめる）→ 作業値30に 0x5a17+枠 → 効果音・ほころびの光・渦・主人公が消える
+   → 同じ地図の同じ場所へ移動（共通イベント 0x0104）。文は GetMessageData のフックが番号 0x7f00〜0x7f02 に返す。
+   @ はこのイベント自身の番号で、world_rift_prepare が埋める */
+#define WORLD_MSG      0x7f00
+#define WORLD_LAND_X   14
+#define WORLD_LAND_Y   7
+#define RIFT_SET(n)    0x11, 0x03, 0x0a, 0x00, 0x00, 0x02, 0x00, WORLD_WORK, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, \
+                       0x00, 0x00, ((WORLD_MAGIC + (n)) >> 8) & 0xff, (WORLD_MAGIC + (n)) & 0xff
+#define RIFT_ALPHA(v)  0x08, 0x7a, 0x00, 0x7d, 0x22, 0x18, 0x00, 0x80, (v)
+#define RIFT_WAIT(v)   0x03, 0x32, 0x00, (v)
+static const unsigned char k_riftLines[] = {
+    /*  0 */ 0x08, 0x00, WORLD_MSG >> 8, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00,
+    /*  1 */ 0x0f, 0x3c, 0x03, 0x03, WORLD_MSG >> 8, 0x01, 0x00, 3, WORLD_MSG >> 8, 0x02, 0x00, 6, 0x00, 0x14, 0x00, 30,
+    /*  2 */ 0x01, 0x57,
+    /*  3 */ 0x01, 0x31,
+    /*  4 */ RIFT_SET(1),
+    /*  5 */ 0x03, 0x3f, 0x00, 8,
+    /*  6 */ 0x01, 0x31,
+    /*  7 */ RIFT_SET(2),
+    /*  8 */ 0x04, 0x36, 0x00, 0x00, 0x1a,
+    /*  9 */ RIFT_WAIT(0x28),
+    /* 10 */ 0x0c, 0x27, 0x06, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x01, 0x01, '@', 0x00, 0x00,
+    /* 11 */ 0x04, 0x36, 0x00, 0x00, 0xb9,
+    /* 12 */ 0x11, 0x25, 0x04, 0x17, 0x01, 0x00, 0x00, 0x00, 0x00, '@', 0x00, 0x00, 0x00, 0x00, '@', 0x00, 0x00, 0x0e,
+    /* 13 */ RIFT_WAIT(0x0a),
+    /* 14 */ 0x03, 0x21, '@', 0x00,
+    /* 15 */ 0x0c, 0x27, 0x06, 0x00, 0x00, 0x00, 0x00, 0x10, 0x01, 0x01, 0x7d, 0x01, 0x00,
+    /* 16 */ RIFT_WAIT(0x04),
+    /* 17 */ RIFT_ALPHA(8),
+    /* 18 */ RIFT_WAIT(0x02),
+    /* 19 */ RIFT_ALPHA(6),
+    /* 20 */ RIFT_WAIT(0x02),
+    /* 21 */ RIFT_ALPHA(4),
+    /* 22 */ RIFT_WAIT(0x02),
+    /* 23 */ RIFT_ALPHA(2),
+    /* 24 */ RIFT_WAIT(0x02),
+    /* 25 */ 0x03, 0x21, 0x7d, 0x00,
+    /* 26 */ RIFT_WAIT(0x14),
+    /* 27 */ 0x39, 0x6b, 0x02, 0x09, 0x00, 0x00, 0x00, 0x00, 501 >> 8, 501 & 0xff,
+             0x00, 0x01, 0x00, 0x00, 0x00, 0x00,  0x00, 0x02, 0x00, 0x00, 0x00, WORLD_LAND_X,
+             0x00, 0x03, 0x00, 0x00, 0x00, WORLD_LAND_Y,  0x00, 0x04, 0x00, 0x00, 0x00, 0x01,
+             0x00, 0x05, 0x00, 0x00, 0x00, 0x00,  0x00, 0x06, 0x00, 0x00, 0x00, 0x00,
+             0x00, 0x07, 0x00, 0x00, 0x00, 0x01,  0x00, 0x08, 0x00, 0x00, 0x00, 0x00,
+    /* 28 */ 0x07, 0x66, 0x01, 0x00, 0x01, 0x04, 0x00, 0x00,
+    /* 29 */ 0x01, 0x57,
+    /* 30 */ 0x01, 0x31,
+    /* 31 */ 0x01, 0x57 };
+#define RIFT_NLINES 32
+static unsigned char g_riftLines[sizeof(k_riftLines)];
 /* g_spLines＝足すイベントの台本（長さつきの行の並び）。無ければ 0 行 */
 static void world_rift_prepare(unsigned char *blob)
 {
@@ -3450,55 +3529,86 @@ static void world_rift_prepare(unsigned char *blob)
     if ((p - (blob + evoff + 5)) + 0x41 + 4096 > (long)sizeof(g_evbuf)) return;
     for (int k = 0; k < 0x3f; k++) g_spHdr[k] = k_riftHdr[k];
     g_spHdr[0] = 0; g_spHdr[1] = (u8)(maxid + 1);
-    g_spLines = k_riftLines; g_spLinesLen = sizeof(k_riftLines); g_spLinesN = 1;
+    {   /* 行をたどり、自分の番号を入れる場所（'@'）だけ書き換える。'@'(0x40) は台本のほかの値には出てこない */
+        int off = 0, ln = 0;
+        for (unsigned k = 0; k < sizeof(k_riftLines); k++) g_riftLines[k] = k_riftLines[k];
+        while (off < (int)sizeof(k_riftLines)) {
+            int len = k_riftLines[off];
+            if (ln == 10 || ln == 12 || ln == 14)
+                for (int k = 1; k <= len; k++) if (k_riftLines[off + k] == '@') g_riftLines[off + k] = (u8)(maxid + 1);
+            off += 1 + len; ln++;
+        }
+        if (off != (int)sizeof(k_riftLines) || ln != RIFT_NLINES) { LOGE("world: rift script is broken (%d lines, %d bytes)", ln, off); return; }
+    }
+    g_spLines = g_riftLines; g_spLinesLen = sizeof(g_riftLines); g_spLinesN = RIFT_NLINES;
     blob[evoff + 4] = (u8)(n + 1);
     g_spBlob = blob; g_spN = n + 1;
     LOGI("world: rift added to cabin %d as event %d", g_curMap, maxid + 1);
 }
 
-/* 問いかけ。今と違う2つの姿を順に聞く（はい＝その姿にする。いいえ＝次を聞く） */
-#define OFF_STARTDLG   0x3edbd0UL     /* GameClass::StartDialog(int, const char*, const char*, int, int, bool) */
-#define G_DLG_EXEC     0x4def0        /* GameClass: ダイアログが出ている（IsDialogExec） */
-#define G_DLG_RESULT   0x4df10        /* GameClass: 結果（GetDialogResult。はい＝渡した番号） */
-#define F_WORKVAR      0xe9ac         /* FieldClass: 台本の作業値 */
-typedef void (*StartDlgFn)(void *game, int type, const char *title, const char *text, int id, int a, int b);
-static int g_worldAsk, g_worldOpt[2];
-static void world_ask(void *game, int mode)
+/* 選択肢の枠（1・2）が指す姿。今の姿を除いた 光・闇・黄昏 の順 */
+static int world_slot(int cur, int slot)
 {
-    int sj = g_sjis == 1;
-    const char *t = mode == 1 ? (sj ? k_worldLightSJ : k_worldLightU8)
-                  : mode == 2 ? (sj ? k_worldDarkSJ : k_worldDarkU8) : (sj ? k_worldTwiSJ : k_worldTwiU8);
-    ((StartDlgFn)(g_base + OFF_STARTDLG))(game, 1, 0, t, 0x64, 0, 0);
+    int k = 0;
+    for (int m = 1; m <= 3; m++) if ((m % 3) != cur && ++k == slot) return m % 3;
+    return cur;
 }
+#define F_WORKVAR      0xe9ac         /* FieldClass: 台本の作業値 */
 static void world_tick(void)
 {
     void *game = game_inst();
-    if (!game || g_sjis < 0) return;
-    if (RD(int, game, G_CHAPTER) != 11) { g_worldAsk = 0; return; }
+    if (!game || RD(int, game, G_CHAPTER) != 11) return;
     u8 *field = (u8 *)game + G_FIELD;
-    if (!g_worldAsk) {
-        volatile int *w = (volatile int *)(field + F_WORKVAR + WORLD_WORK * 4);
-        if (*w != WORLD_MAGIC) return;
-        *w = 0;
-        if (RD(u8, game, G_DLG_EXEC)) return;
-        int cur = world_mode(game), k = 0;
-        for (int m = 1; m <= 3; m++) if ((m % 3) != cur) g_worldOpt[k++] = m % 3;   /* 光・闇・黄昏の順 */
-        world_ask(game, g_worldOpt[0]);
-        g_worldAsk = 1;
-        return;
+    volatile int *w = (volatile int *)(field + F_WORKVAR + WORLD_WORK * 4);
+    int slot = *w - WORLD_MAGIC;
+    if (slot != 1 && slot != 2) return;
+    *w = 0;
+    int opt = world_slot(world_mode(game), slot);
+    world_set(game, opt);
+    LOGI("world: switched to %s", opt == 1 ? "light" : opt == 2 ? "dark" : "twilight");
+}
+/* メッセージの番号 → 文。番号 0x7f00〜0x7f02 は飛空艇の中（章11 地図 501）のほころび用。
+   文字コードは、同じ表の「やめる」（章11 の 0x14 番）を見て決める */
+#define OFF_GMD1_FUNC   0x3bddbcUL    /* FieldClass::GetMessageData(int) */
+#define OFF_GMD1_GOT    0x45f770UL
+#define OFF_GMD2_FUNC   0x3bddd8UL    /* FieldClass::GetMessageData(int, int) */
+#define OFF_GMD2_GOT    0x45f778UL
+#define OFF_STRPARSE    0x3e79a8UL    /* GameClass::StrParseMessageOneLine(const char*) */
+#define F_MSGTAB        0x380
+typedef const char *(*Gmd1Fn)(void *field, int id);
+typedef const char *(*Gmd2Fn)(void *field, int kind, int id);
+typedef const char *(*StrParseFn)(void *game, const char *s);
+static Gmd1Fn g_origGmd1;
+static Gmd2Fn g_origGmd2;
+static const char *world_msg(void *field, int id)
+{
+    void *game = game_inst();
+    if (id < WORLD_MSG || id > WORLD_MSG + 2 || !game || RD(int, game, G_CHAPTER) != 11 || g_curMap != 501) return 0;
+    int sj = g_sjis == 1;
+    const char *const *tab = (const char *const *)RD(void *, field, F_MSGTAB);
+    const unsigned char *y = tab ? (const unsigned char *)tab[0x14] : 0;
+    if (y) {
+        if (y[0] == 0xe3 && y[1] == 0x82 && y[2] == 0x84) sj = 0;         /* や（UTF-8） */
+        else if (y[0] == 0x82 && y[1] == 0xe2) sj = 1;                    /* や（SJIS） */
     }
-    if (RD(u8, game, G_DLG_EXEC)) return;
-    int yes = RD(int, game, G_DLG_RESULT) == 0x64;
-    int opt = g_worldOpt[g_worldAsk - 1];
-    if (yes) {
-        world_set(game, opt);
-        if (p_ReserveSE) p_ReserveSE((void *)((uintptr_t)game + 0xb0), 0xb9);   /* ほころびの音（台本の 36 00 00 b9） */
-        LOGI("world: switched to %s", opt == 1 ? "light" : opt == 2 ? "dark" : "twilight");
-        g_worldAsk = 0;
-    } else if (g_worldAsk == 1) {
-        world_ask(game, g_worldOpt[1]);
-        g_worldAsk = 2;
-    } else g_worldAsk = 0;
+    const char *t;
+    if (id == WORLD_MSG) t = sj ? k_worldAskSJ : k_worldAskU8;
+    else {
+        int m = world_slot(world_mode(game), id - WORLD_MSG);
+        t = m == 1 ? (sj ? k_worldLightSJ : k_worldLightU8) : m == 2 ? (sj ? k_worldDarkSJ : k_worldDarkU8)
+                   : (sj ? k_worldTwiSJ : k_worldTwiU8);
+    }
+    return ((StrParseFn)(g_base + OFF_STRPARSE))(game, t);
+}
+static const char *hook_Gmd1(void *field, int id)
+{
+    const char *t = world_msg(field, id);
+    return t ? t : g_origGmd1(field, id);
+}
+static const char *hook_Gmd2(void *field, int kind, int id)
+{
+    const char *t = kind == 0 ? world_msg(field, id) : 0;
+    return t ? t : g_origGmd2(field, kind, id);
 }
 
 /* v3.46: 暗黒騎士編CD（章5 map2000 ev6、3つの宝箱の中身を入場時に抽選する下請け、90行）。
@@ -3617,6 +3727,7 @@ static void hook_LoadEv(void *field, unsigned char *data, int off, void *hdrs, v
     int addsp = (g_spBlob && data == g_spBlob && n == g_spN);
     int norig = addsp ? n - 1 : n;
     int wmode = world_mode(game_inst());
+    int wch = wmode ? RD(int, game_inst(), G_CHAPTER) : -1;
     /* 差し替えるイベント：ヘッダー、新しい行、行数、元の行の終わり */
     unsigned char *rh[6]; const unsigned char *rs[6]; int rlen[6], rnl[6]; unsigned char *rend[6]; int nrep = 0;
     for (int i = 0; i < norig; i++) {
@@ -3628,10 +3739,10 @@ static void hook_LoadEv(void *field, unsigned char *data, int off, void *hdrs, v
             if (q[0] == 0x39 && q[1] == 0x6b && q[2] == 2 && q[3] == 9 && q[5] == 0)
                 dest = be32(q + 6);
             if (wmode && q[0] == 4 && q[1] == 0x35 && q[2] == 0 && q[3] == 0)     /* 1.1.23: 曲を流す命令 */
-                q[4] = (unsigned char)world_bgm(g_curMap, q[4], wmode);
+                q[4] = (unsigned char)world_bgm(wch, g_curMap, q[4], wmode);
             /* 1.1.24: 霞の色を決める命令（6e 不透明度 赤 緑 青）。終章・前編の世界地図は黄昏のオレンジ (ff,ae,88) を入れる。
                光の姿ではゲームの既定の淡い水色 (c0,d0,ff)、闇の姿では闇の世界の章と同じ青緑 (58,81,79) にする */
-            if (wmode && q[0] == 5 && q[1] == 0x6e && q[3] == 0xff && q[4] == 0xae && q[5] == 0x88) {
+            if (wmode && wch == 11 && q[0] == 5 && q[1] == 0x6e && q[3] == 0xff && q[4] == 0xae && q[5] == 0x88) {
                 if (wmode == 1) { q[3] = 0xc0; q[4] = 0xd0; q[5] = 0xff; }
                 else            { q[3] = 0x58; q[4] = 0x81; q[5] = 0x79; }
             }
@@ -7149,6 +7260,8 @@ void Java_com_square_1enix_android_1googleplay_ffl_1gp_FFLMod_install(void *env,
         { OFF_MOVECTRL_GOT, OFF_MOVECTRL_FUNC, (uintptr_t)hook_MoveCtrl,   (void **)&g_origMoveCtrl, "MoveCharaControl", 0 },
         { OFF_SETACT_GOT,   OFF_SETACT_FUNC,   (uintptr_t)hook_SetAct,     (void **)&g_origSetAct,  "SetCharaAction", 0 },
         { OFF_LOADEV_GOT,   OFF_LOADEV_FUNC,   (uintptr_t)hook_LoadEv,     (void **)&g_origLoadEv,  "LoadEventData", 0 },
+        { OFF_GMD1_GOT,     OFF_GMD1_FUNC,     (uintptr_t)hook_Gmd1,       (void **)&g_origGmd1,    "GetMessageData", 0 },
+        { OFF_GMD2_GOT,     OFF_GMD2_FUNC,     (uintptr_t)hook_Gmd2,       (void **)&g_origGmd2,    "GetMessageData2", 0 },
         { OFF_LOADMI_GOT,   OFF_LOADMI_FUNC,   (uintptr_t)hook_LoadMI,     (void **)&g_origLoadMI,  "LoadMapInfo", 0 },
         { OFF_LOADMAP_GOT,  OFF_LOADMAP_FUNC,  (uintptr_t)hook_LoadMap,    (void **)&g_origLoadMap, "LoadMap", 0 },
         { OFF_CMP_GOT,      OFF_CMP_FUNC,      (uintptr_t)hook_CMP,        (void **)&g_origCMP,     "CheckMovePass", 0 },
