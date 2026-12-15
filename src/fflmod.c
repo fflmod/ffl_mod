@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.23"
+#define FFLMOD_VERSION "1.1.24"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -3409,12 +3409,12 @@ static void savept_prepare(unsigned char *blob)
     g_spBlob = blob; g_spN = n + 1;
 }
 
-/* 1.1.23: 終章・前編の飛空艇の甲板（章11 地図 500・502・503、同じ並び）に、次元のほころび（絵99・アニメ 10 03 03、
-   ディスト北の森のものと同じ見出し）を1つ足す。場所は甲板の右寄り (17,12)（手すりの内側の空いた板）。
+/* 1.1.23: 終章・前編の飛空艇に、次元のほころび（絵99・アニメ 10 03 03、ディスト北の森のものと同じ見出し）を1つ足す。
+   1.1.24: 場所を甲板から船の中（章11 地図 501）へ移した。右の真鍮の管の端のすぐ下 (14,6)（空いた床）。
    話しかけると台本1行が作業値30に 0x5a17 を入れ、world_tick がそれを見て問いかけ（GameClass::StartDialog）を出す。
    足し方はセーブポイントの光と同じ（LoadMapInfo の時点でイベント数を増やし、LoadEventData で最後に書き足す） */
-#define WORLD_RIFT_X    17
-#define WORLD_RIFT_Y    12
+#define WORLD_RIFT_X    14
+#define WORLD_RIFT_Y    6
 #define WORLD_WORK      30
 #define WORLD_MAGIC     0x5a17
 static const unsigned char k_riftHdr[0x3f] = {
@@ -3430,7 +3430,7 @@ static void world_rift_prepare(unsigned char *blob)
 {
     void *game = game_inst();
     if (g_spBlob || !game || RD(int, game, G_CHAPTER) != 11) return;
-    if (g_curMap != 500 && g_curMap != 502 && g_curMap != 503) return;
+    if (g_curMap != 501) return;
     int evoff = be32(blob);
     if (evoff < 0x20 || evoff > 0x200000) return;
     int n = blob[evoff + 4];
@@ -3440,7 +3440,7 @@ static void world_rift_prepare(unsigned char *blob)
     for (int i = 0; i < n; i++) {
         int cnt = be16(p + 0x3f);
         if (cnt > 2000) return;
-        if (p[2] == WORLD_RIFT_X && p[3] == WORLD_RIFT_Y) { LOGE("world: deck %d tile is taken, rift not added", g_curMap); return; }
+        if (p[2] == WORLD_RIFT_X && p[3] == WORLD_RIFT_Y) { LOGE("world: cabin %d tile is taken, rift not added", g_curMap); return; }
         unsigned char *q = p + 0x41;
         for (int k = 0; k < cnt; k++) q += 1 + q[0];
         if (be16(p) > maxid) maxid = be16(p);
@@ -3453,7 +3453,7 @@ static void world_rift_prepare(unsigned char *blob)
     g_spLines = k_riftLines; g_spLinesLen = sizeof(k_riftLines); g_spLinesN = 1;
     blob[evoff + 4] = (u8)(n + 1);
     g_spBlob = blob; g_spN = n + 1;
-    LOGI("world: rift added to deck %d as event %d", g_curMap, maxid + 1);
+    LOGI("world: rift added to cabin %d as event %d", g_curMap, maxid + 1);
 }
 
 /* 問いかけ。今と違う2つの姿を順に聞く（はい＝その姿にする。いいえ＝次を聞く） */
@@ -3629,6 +3629,12 @@ static void hook_LoadEv(void *field, unsigned char *data, int off, void *hdrs, v
                 dest = be32(q + 6);
             if (wmode && q[0] == 4 && q[1] == 0x35 && q[2] == 0 && q[3] == 0)     /* 1.1.23: 曲を流す命令 */
                 q[4] = (unsigned char)world_bgm(g_curMap, q[4], wmode);
+            /* 1.1.24: 霞の色を決める命令（6e 不透明度 赤 緑 青）。終章・前編の世界地図は黄昏のオレンジ (ff,ae,88) を入れる。
+               光の姿ではゲームの既定の淡い水色 (c0,d0,ff)、闇の姿では闇の世界の章と同じ青緑 (58,81,79) にする */
+            if (wmode && q[0] == 5 && q[1] == 0x6e && q[3] == 0xff && q[4] == 0xae && q[5] == 0x88) {
+                if (wmode == 1) { q[3] = 0xc0; q[4] = 0xd0; q[5] = 0xff; }
+                else            { q[3] = 0x58; q[4] = 0x81; q[5] = 0x79; }
+            }
             q += 1 + q[0];
         }
         veh_fix(h);
