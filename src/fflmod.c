@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.27"
+#define FFLMOD_VERSION "1.1.28"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -2104,6 +2104,9 @@ static void world_pal(u8 *r)
     else if (mode == 1)      /* 1.1.27: 闇の色しかない素材（ハガクレ・マタギ・ツキミの森・修練の塔の外・アウレ）を光の色に */
         np = h == MC26_PAL_FNV ? k_worldPal26L : h == MC27_PAL_FNV ? k_worldPal27L :
              h == MC28_PAL_FNV ? k_worldPal28L : h == MC29_PAL_FNV ? k_worldPal29L : 0;
+    if (!np)                 /* 1.1.28: アヴァロン帝国城の外まわり（黄昏の色しかない） */
+        np = h == MC68_PAL_FNV ? (mode == 1 ? k_worldPal68L : k_worldPal68D) :
+             h == MC69_PAL_FNV ? (mode == 1 ? k_worldPal69L : k_worldPal69D) : 0;
     if (!np) return;
     for (int i = 0; i < 1024; i++) r[4 + i] = np[i];
     LOGI("world: palette %08x -> %s (map %d)", h, mode == 1 ? "light" : "dark", g_curMap);
