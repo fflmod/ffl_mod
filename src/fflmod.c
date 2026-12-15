@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.25"
+#define FFLMOD_VERSION "1.1.26"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -2039,6 +2039,16 @@ static int world_chip(unsigned char *c, int mode)
     c[0] = (unsigned char)na; c[1] = (unsigned char)nb;
     return 1;
 }
+/* 1.1.26: 元の章のファイルにある建物の中などは、入った瞬間の台本が「終章なら 17（廃墟の曲）を流す」と命令する
+   （全章で 119 か所。見出しの曲は元の章のまま）。台本の 17・23 は、見出しが 17・23 でない地図では見出しの曲に戻す */
+static int g_worldHdrKey = -1, g_worldHdrBgm = -1;
+static int world_bgm_script(int ch, int map, int v, int mode)
+{
+    if (ch != 11 && (v == 17 || v == 23) && g_worldHdrKey == ((ch << 16) | (map & 0xffff)) &&
+        g_worldHdrBgm > 0 && g_worldHdrBgm != 17 && g_worldHdrBgm != 23)
+        return g_worldHdrBgm;
+    return world_bgm(ch, map, v, mode);
+}
 /* LoadMapInfo に渡る地図の見出し（d＝幅の4バイト前）を書き換える */
 static void world_map_patch(unsigned char *d)
 {
@@ -2046,6 +2056,10 @@ static void world_map_patch(unsigned char *d)
     int mode = world_mode(game);
     if (!mode) return;
     int wch = RD(int, game, G_CHAPTER);
+    if (g_worldHdrKey != ((wch << 16) | (g_curMap & 0xffff))) {     /* 書き換える前の、地図の見出しの曲 */
+        g_worldHdrKey = (wch << 16) | (g_curMap & 0xffff);
+        g_worldHdrBgm = d[14];
+    }
     if (wch == 11 && world_skip(g_curMap)) return;
     int W = (d[4] << 8) | d[5], H = (d[6] << 8) | d[7], nl = d[0x15];
     if (W <= 0 || H <= 0 || W > 512 || H > 512 || nl > 8) return;
@@ -3605,6 +3619,18 @@ static const char *hook_Gmd1(void *field, int id)
     const char *t = world_msg(field, id);
     return t ? t : g_origGmd1(field, id);
 }
+/* 1.1.26: メッセージを出すとき、ゲームは話し手の名前も同じ番号で引く（GetMessageNameData。表は FieldClass+0x388）。
+   こちらの番号では表の外を読んで落ちるので、名前なし（kind≠0 のときと同じ空の文字列）を返させる */
+#define OFF_GMN_FUNC    0x3bde04UL    /* FieldClass::GetMessageNameData(int, int) */
+#define OFF_GMN_GOT     0x45f780UL
+static Gmd2Fn g_origGmn;
+static const char *hook_Gmn(void *field, int kind, int id)
+{
+    void *game = game_inst();
+    if (kind == 0 && id >= WORLD_MSG && id <= WORLD_MSG + 2 && game && RD(int, game, G_CHAPTER) == 11 && g_curMap == 501)
+        return g_origGmn(field, 1, id);
+    return g_origGmn(field, kind, id);
+}
 static const char *hook_Gmd2(void *field, int kind, int id)
 {
     const char *t = kind == 0 ? world_msg(field, id) : 0;
@@ -3739,7 +3765,7 @@ static void hook_LoadEv(void *field, unsigned char *data, int off, void *hdrs, v
             if (q[0] == 0x39 && q[1] == 0x6b && q[2] == 2 && q[3] == 9 && q[5] == 0)
                 dest = be32(q + 6);
             if (wmode && q[0] == 4 && q[1] == 0x35 && q[2] == 0 && q[3] == 0)     /* 1.1.23: 曲を流す命令 */
-                q[4] = (unsigned char)world_bgm(wch, g_curMap, q[4], wmode);
+                q[4] = (unsigned char)world_bgm_script(wch, g_curMap, q[4], wmode);
             /* 1.1.24: 霞の色を決める命令（6e 不透明度 赤 緑 青）。終章・前編の世界地図は黄昏のオレンジ (ff,ae,88) を入れる。
                光の姿ではゲームの既定の淡い水色 (c0,d0,ff)、闇の姿では闇の世界の章と同じ青緑 (58,81,79) にする */
             if (wmode && wch == 11 && q[0] == 5 && q[1] == 0x6e && q[3] == 0xff && q[4] == 0xae && q[5] == 0x88) {
@@ -7262,6 +7288,7 @@ void Java_com_square_1enix_android_1googleplay_ffl_1gp_FFLMod_install(void *env,
         { OFF_LOADEV_GOT,   OFF_LOADEV_FUNC,   (uintptr_t)hook_LoadEv,     (void **)&g_origLoadEv,  "LoadEventData", 0 },
         { OFF_GMD1_GOT,     OFF_GMD1_FUNC,     (uintptr_t)hook_Gmd1,       (void **)&g_origGmd1,    "GetMessageData", 0 },
         { OFF_GMD2_GOT,     OFF_GMD2_FUNC,     (uintptr_t)hook_Gmd2,       (void **)&g_origGmd2,    "GetMessageData2", 0 },
+        { OFF_GMN_GOT,      OFF_GMN_FUNC,      (uintptr_t)hook_Gmn,        (void **)&g_origGmn,     "GetMessageNameData", 0 },
         { OFF_LOADMI_GOT,   OFF_LOADMI_FUNC,   (uintptr_t)hook_LoadMI,     (void **)&g_origLoadMI,  "LoadMapInfo", 0 },
         { OFF_LOADMAP_GOT,  OFF_LOADMAP_FUNC,  (uintptr_t)hook_LoadMap,    (void **)&g_origLoadMap, "LoadMap", 0 },
         { OFF_CMP_GOT,      OFF_CMP_FUNC,      (uintptr_t)hook_CMP,        (void **)&g_origCMP,     "CheckMovePass", 0 },
