@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.29"
+#define FFLMOD_VERSION "1.1.30"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -2132,6 +2132,8 @@ static void world_pal(u8 *r)
     else if (mode == 1)      /* 1.1.27: 闇の色しかない素材（ハガクレ・マタギ・ツキミの森・修練の塔の外・アウレ）を光の色に */
         np = h == MC26_PAL_FNV ? k_worldPal26L : h == MC27_PAL_FNV ? k_worldPal27L :
              h == MC28_PAL_FNV ? k_worldPal28L : h == MC29_PAL_FNV ? k_worldPal29L : 0;
+    if (!np && mode == 1 && RD(int, game, G_CHAPTER) == 3)      /* 1.1.30: 天空樹の中と頂上（レンジャー編の地図だけ） */
+        np = h == MC46_PAL_FNV ? k_worldPal46L : h == MC47_PAL_FNV ? k_worldPal47L : 0;
     if (!np)                 /* 1.1.28: アヴァロン帝国城の外まわり（黄昏の色しかない） */
         np = h == MC68_PAL_FNV ? (mode == 1 ? k_worldPal68L : k_worldPal68D) :
              h == MC69_PAL_FNV ? (mode == 1 ? k_worldPal69L : k_worldPal69D) : 0;
@@ -3470,6 +3472,20 @@ static int ev_append(unsigned char *blob, const unsigned char *hdr, int id, cons
     g_spBlob = blob; g_spN = n + 1;
     return 1;
 }
+/* 「地図に入ったとき1回だけ動く」イベントを足す。使われていない組0 の 100 番の印が下りている間だけ現れ、動いたら印を立てる。
+   この印は地図を読み直しても下りないので、LoadMap のたびにこちらで下ろす（hook_LoadMap）。
+   lines＝先に実行する行（長さ付き）、nl＝その行数。あとに「印を立てる」「終わり」の2行が付く */
+#define EV_ONCE_FLAG 100
+static int ev_append_once(unsigned char *blob, int id, const unsigned char *lines, int len, int nl)
+{
+    static const unsigned char k_onceHdr[0x3f] = { 0, 0, 0, 0, 1, 1, 0, 1, 4, 1, 0, 0, EV_ONCE_FLAG, 0 };
+    static const unsigned char k_tail[] = { 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, EV_ONCE_FLAG, 0x00, 0x01, 0x01, 0x57 };
+    unsigned char ln[64];
+    if (len + (int)sizeof(k_tail) > (int)sizeof(ln)) return 0;
+    for (int k = 0; k < len; k++) ln[k] = lines[k];
+    for (unsigned k = 0; k < sizeof(k_tail); k++) ln[len + k] = k_tail[k];
+    return ev_append(blob, k_onceHdr, id, ln, len + sizeof(k_tail), nl + 2);
+}
 /* 足す前からあるイベントをたどり、いちばん大きい番号を返す（壊れていたら -1）。at(x,y) にイベントがあれば *taken=1 */
 static int ev_maxid(unsigned char *blob, int x, int y, int *taken)
 {
@@ -3634,11 +3650,8 @@ static void world_rift_prepare(unsigned char *blob)
     if (!ev_append(blob, g_spHdr, maxid + 1, g_riftLines, sizeof(g_riftLines), RIFT_NLINES)) return;
     {   /* 1.1.29: もともとのほころびは、地図に入った瞬間のイベントが「16ドット上へずらす」（23 番号 ff f0）を受けている。
            同じことをする起動イベント（入ったとき1回。使われていない組0 の 100 番の印で1回きりにする）を足す */
-        static const unsigned char k_ofsHdr[0x3f] = { 0, 0, 0, 0, 1, 1, 0, 1, 4, 1, 0, 0, 100, 0 };
-        unsigned char ln[] = { 0x04, 0x23, (u8)(maxid + 1), 0xff, 0xf0,
-                               0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 100, 0x00, 0x01,
-                               0x01, 0x57 };
-        ev_append(blob, k_ofsHdr, maxid + 2, ln, sizeof(ln), 3);
+        unsigned char ln[] = { 0x04, 0x23, (u8)(maxid + 1), 0xff, 0xf0 };
+        ev_append_once(blob, maxid + 2, ln, sizeof(ln), 1);
     }
     LOGI("world: rift added to cabin %d as event %d", g_curMap, maxid + 1);
 }
@@ -3796,16 +3809,26 @@ static void world_map1_prepare(unsigned char *blob)
         LOGI("world: volcano entrance added as event %d", maxid + 1);
     int mode = world_mode(game);
     if (!mode) return;
-    static const unsigned char k_treeHdr[2][0x3f] = {
-        { 0x00, 0x00, 235, 101, 0x01, 0x01, 0x01, 0x00, 0x01, [0x28] = 0x09, 0x01, 0x01, 0x00, 0x0a, 0x01, 0x00, 0x00,
-          0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00, 0x20, 0x02, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00 },
-        { 0x00, 0x00, 234, 100, 0x03, 0x01, 0x01, 0x01, 0x01, [0x28] = 0x09, 0x01, 0x01, 0x00, 0x0a, 0x01, 0x01 } };
-    for (int i = 0; i < 2; i++) {
-        unsigned char h[0x3f];
-        for (int k = 0; k < 0x3f; k++) h[k] = k_treeHdr[i][k];
-        h[0x2d] = (unsigned char)(mode == 2 ? 1 : 0);           /* 絵の色違い：0＝光の世界の緑、1＝闇の世界（レンジャー編）の色 */
-        ev_append(blob, h, maxid + 2 + i, 0, 0, 0);
-    }
+    /* 天空樹の絵。レンジャー編の世界地図の絵（幹のマスは通れない）と同じ見出しで、入った瞬間の「横へずらす」（22 番号 量）も同じように出す。
+       絵は置いたマスの1マス右を中心に描かれ、レンジャー編は -32 で置いたマスの真上に戻している。
+       終章の村は2マス幅なので、右の家のマス (235,101) に置いて -48 ずらし、2軒の真ん中に立てる。
+       左半分の足元 (234,101) には絵のない通れないイベントを、1段上にはレンジャー編と同じ見えない仕掛けを置く */
+    static const unsigned char k_treeHdr[0x3f] = {
+        0x00, 0x00, 235, 101, 0x01, 0x01, 0x01, 0x00, 0x01, [0x28] = 0x09, 0x01, 0x01, 0x00, 0x0a, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00, 0x20, 0x02, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00 };
+    static const unsigned char k_treeWall[0x3f] = { 0x00, 0x00, 234, 101, 0x01, 0x01, 0x01, 0x00, 0x01,
+        [0x33] = 0x02, 0x02, 0x00, 0x00, 0x06, 0x02, 0x00, 0x00, 0x02 };   /* 絵のない「調べる場所」と同じ並び */
+    static const unsigned char k_treeBack[0x3f] = {
+        0x00, 0x00, 233, 100, 0x04, 0x01, 0x01, 0x01, 0x01, [0x28] = 0x09, 0x01, 0x01, 0x00, 0x0a, 0x01, 0x01 };
+    unsigned char h[0x3f];
+    for (int k = 0; k < 0x3f; k++) h[k] = k_treeHdr[k];
+    h[0x2d] = (unsigned char)(mode == 2 ? 1 : 0);               /* 絵の色違い：0＝光の世界の緑、1＝闇の世界（レンジャー編）の色 */
+    if (maxid + 5 > 0xff) return;
+    ev_append(blob, h, maxid + 2, 0, 0, 0);
+    ev_append(blob, k_treeWall, maxid + 3, 0, 0, 0);
+    ev_append(blob, k_treeBack, maxid + 4, 0, 0, 0);
+    unsigned char ln[] = { 0x04, 0x22, (u8)(maxid + 2), 0xff, 0xd0 };
+    ev_append_once(blob, maxid + 5, ln, sizeof(ln), 1);
 }
 /* 元の章の地図の台本のうち、終章で入ると困るところ */
 static void world_place_event(unsigned char *h, int cnt, int wmode)
@@ -3817,6 +3840,23 @@ static void world_place_event(unsigned char *h, int cnt, int wmode)
     if (wch == 0 && g_curMap == 2009 && h[2] == 7 && h[3] == 16 && h[8] == 6) h[8] = 0;
     /* 天空樹への洞窟の奥：終章では入った瞬間に天空樹への道をふさぐ（組5 の 10 番が立っていれば地図を書き換える台本を呼ぶ）。
        光・闇の姿では条件を逆にしてふさがない */
+    /* 1.1.30: アルフヘイムの家と店（レンジャー編と終章の共用）。組5 の 11 番（終章）が立っていると、廃墟の曲を流し、
+       店の人と住人を出さず、出口が終章のアルフヘイムになる。光・闇の姿では立っていないものとして動かす：
+       現れる条件「11番が下りている」は条件なしに、「立っている」は決して成り立たない条件（10番が下りている）にし、
+       台本の「11番が立っていれば」は逆にする */
+    if (wmode && wch == 3 && g_curMap >= 1100 && g_curMap <= 1110) {
+        for (int k = 0; k < 2; k++) {
+            unsigned char *c = h + 9 + k * 5;                   /* [0]有効 [1]組 [2..3]番号 [4]値 */
+            if (!c[0] || c[1] != 5 || c[2] != 0 || c[3] != 11) continue;
+            if (c[4] == 0) c[0] = 0; else { c[3] = 10; c[4] = 0; }
+        }
+        unsigned char *q = h + 0x41;
+        for (int k = 0; k < cnt; k++) {
+            if (q[0] == 26 && q[1] == 0x3d && q[4] == 1 && q[8] == 5 && q[9] == 0 && q[10] == 0 && q[11] == 0 && q[12] == 11 &&
+                q[23] == 0 && q[24] <= 1) q[24] ^= 1;
+            q += 1 + q[0];
+        }
+    }
     if (wmode && wch == 3 && g_curMap == 1204 && h[8] == 4 && cnt >= 2) {
         unsigned char *q = h + 0x41;
         if (q[0] == 26 && q[1] == 0x3d && q[8] == 5 && q[12] == 0x0a && q[24] == 0 && q[27] == 7 && q[28] == 0x66 && q[32] == 0x16) q[24] = 1;
@@ -4422,6 +4462,7 @@ static int hook_LoadMap(void *field, int map, int layer, int x, int y, int dir, 
     int prevCh = game ? RD(int, game, G_CHAPTER) : -1, prevMap = g_curMap;
     world_redirect(field, prevCh, prevMap, &map, &x, &y, &dir, resume & 1);
     g_curMap = map;
+    if (field) ((SetFlagFn)(g_base + OFF_SETFLAG))(field, 0, EV_ONCE_FLAG, 0);
     int r = g_origLoadMap(field, map, layer, x, y, dir, resume);
     world_volcano_enter(field, prevCh, prevMap);
     slow_magic_apply();
