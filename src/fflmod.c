@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.31"
+#define FFLMOD_VERSION "1.1.32"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -3716,7 +3716,7 @@ static int world_is_oldworld(int ch, int map)
 typedef void (*SetFlagFn)(void *field, int cat, int id, int v);
 static void world_castle_reset(void *field)
 {
-    static const short off[] = { 450, 451, 453, 456 }, on[] = { 454, 455, 457, 458, 459, 460, 461, 462, 466 };
+    static const short off[] = { 450, 451, 456 }, on[] = { 453, 454, 455, 457, 458, 459, 460, 461, 462, 466 };
     SetFlagFn sf = (SetFlagFn)(g_base + OFF_SETFLAG);
     int bank = RD(int, field, FC_FLAG_BANK);
     RD(int, field, FC_FLAG_BANK) = 1;
@@ -3727,12 +3727,17 @@ static void world_castle_reset(void *field)
     LOGI("world: castle flags reset (450 was %d)", was);
 }
 /* LoadMap の行き先を書き換える。prevCh・prevMap＝今いる地図 */
+static int g_worldBackX = -1, g_worldBackY = -1;      /* 1.1.32: 終章の世界地図からほかの章の地図へ入ったときの位置 */
 static void world_redirect(void *field, int prevCh, int prevMap, int *map, int *x, int *y, int *dir, int resume)
 {
     void *game = game_inst();
     if (!game || !field || !world_in_final(game)) return;
     int rc = RD(int, field, FC_REQ_CHAPTER);
     int mode = world_mode(game);
+    if (prevCh == 11 && prevMap == 1 && !(rc == 11 && *map == 1)) {
+        void *pl = RDP(field, FC_PLAYER);
+        if (pl) { g_worldBackX = RD(int, pl, 0xc); g_worldBackY = RD(int, pl, 0x10); }
+    }
     if (rc == 11 && prevCh == 11 && prevMap == 1 && mode && !resume) {            /* 入るとき */
         void *pl = RDP(field, FC_PLAYER);
         int pdir = pl ? RD(int, pl, 0x5c) : -1;
@@ -3766,7 +3771,11 @@ static void world_redirect(void *field, int prevCh, int prevMap, int *map, int *
         if (d < 0 || d > 3 || pp->ex[d][0] < 0) d = 1;
         for (int k = 0; k < 4 && pp->ex[d][0] < 0; k++) d = k;
         fx = pp->ex[d][0]; fy = pp->ex[d][1];
-    } else {                                                                      /* それ以外：いちばん近い入り口 */
+    } else if (g_worldBackX >= 0) {                                               /* 1.1.32: それ以外（場面で別の場所へ運ばれたあと
+                                                                                     など）：終章の世界地図で最後に入った場所へ戻す。
+                                                                                     飛空艇を置いた大陸から離れてしまわないように */
+        fx = g_worldBackX; fy = g_worldBackY;
+    } else {                                                                      /* 入った位置が分からないとき：いちばん近い入り口 */
         long best = -1;
         for (unsigned i = 0; i < sizeof(k_worldAnchor) / sizeof(k_worldAnchor[0]); i++) {
             const short *a = k_worldAnchor[i];
@@ -3890,8 +3899,8 @@ static void world_force_flag(unsigned char *h, int cnt, int cat, int id, int v)
 }
 /* 1.1.31: ブルトガング城（ナイト編の地図）。ナイト編を終えた記録では「玉座の場面が済んだ」印（組1 の 450 番）が立っていて、
    入るとピンチの曲になり脱出の場面が進む。世界地図から入った時点で、城の中だけで使う印を
-   「玉座の場面より前・仕掛けはすべて解いた」状態に書き換える：450・451・453・456 を下ろし、454・455・457〜462・466 を立てる。
-   城の外の地図でも使う 80（敵が出る）・81・452 は記録を変えず、城の中の台本だけ 1・0・0 であるものとして動かす（下の world_place_event） */
+   「玉座の場面より前・仕掛けはすべて解いた」状態に書き換える：450・451・456 を下ろし、453〜455・457〜462・466 を立てる。
+   城の外の地図でも使う 80（敵が出る）・81・452（広間の場面が済んだ）は記録を変えず、城の中の台本だけ 1・0・1 であるものとして動かす（下の world_place_event） */
 /* 元の章の地図の台本のうち、終章で入ると困るところ */
 static void world_place_event(unsigned char *h, int cnt, int wmode)
 {
@@ -3905,7 +3914,9 @@ static void world_place_event(unsigned char *h, int cnt, int wmode)
     if (wmode && wch == 8 && g_curMap >= 1100 && g_curMap <= 1156) {
         world_force_flag(h, cnt, 1, 80, 1);
         world_force_flag(h, cnt, 1, 81, 0);
-        world_force_flag(h, cnt, 1, 452, 0);
+        /* 1.1.32: 入ってすぐの広間の場面（「ネズミが1匹…」）は 452 が下りていると始まるので、立っているものとする。
+           水路（1152）だけは逆：452 が立っていると海底洞窟へ抜ける泡が出るので、下りているものとする */
+        world_force_flag(h, cnt, 1, 452, g_curMap == 1152 ? 0 : 1);
         /* 玉座の間の玉座の相手（話しかけると長い場面が始まる）は出さない */
         if (g_curMap == 1141 && h[2] == 11 && h[3] == 5 && h[8] == 1 && be16(h + 0x2b) == 181) {
             h[9] = 1; h[10] = 5; h[11] = 0; h[12] = 10; h[13] = 0;
