@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.30"
+#define FFLMOD_VERSION "1.1.31"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -2090,6 +2090,12 @@ static void world_map_patch(unsigned char *d)
         if (L[1]) p += W * H;
     }
     int ch = 0;
+    /* 1.1.31: 地図の名前の番号そのものを替える（338 黄昏の世界 → 303 光の世界／146 闇の世界）。
+       メニュー・名前の表示・セーブに書かれる場所の名前が、どれもこの番号（field+0x5b4）を使う */
+    if (wch == 11 && d[2] == (338 >> 8) && d[3] == (338 & 0xff)) {
+        int nn = mode == 1 ? 303 : 146;
+        d[2] = (unsigned char)(nn >> 8); d[3] = (unsigned char)nn; ch++;
+    }
     int bgm = world_bgm(wch, g_curMap, d[14], mode);
     if (bgm != d[14]) { d[14] = (unsigned char)bgm; ch++; }
     int cc = world_chip(p + 6, mode) + world_chip(p + 8, mode);
@@ -2134,6 +2140,8 @@ static void world_pal(u8 *r)
              h == MC28_PAL_FNV ? k_worldPal28L : h == MC29_PAL_FNV ? k_worldPal29L : 0;
     if (!np && mode == 1 && RD(int, game, G_CHAPTER) == 3)      /* 1.1.30: 天空樹の中と頂上（レンジャー編の地図だけ） */
         np = h == MC46_PAL_FNV ? k_worldPal46L : h == MC47_PAL_FNV ? k_worldPal47L : 0;
+    if (!np && mode == 1 && RD(int, game, G_CHAPTER) == 5)      /* 1.1.31: グルグ火山の外（暗黒騎士編の地図だけ） */
+        np = h == MC40_PAL_FNV ? k_worldPal40L : h == MC41_PAL_FNV ? k_worldPal41L : 0;
     if (!np)                 /* 1.1.28: アヴァロン帝国城の外まわり（黄昏の色しかない） */
         np = h == MC68_PAL_FNV ? (mode == 1 ? k_worldPal68L : k_worldPal68D) :
              h == MC69_PAL_FNV ? (mode == 1 ? k_worldPal69L : k_worldPal69D) : 0;
@@ -3700,6 +3708,24 @@ static int world_is_oldworld(int ch, int map)
     if (ch == 10) return map == 2 || map == 3;
     return 0;
 }
+/* ブルトガング城に入る直前に、ナイト編の記録（旗の組 1。光の章の4編が共用）の城の印を書き換える（説明は world_place_event の前）。
+   章が切り替わる前なので、今の旗の組（field+0xe474）を一時的に 1 にして書く */
+#define OFF_SETFLAG 0x3cc284UL         /* FieldClass::SetFlag(int 組, int 番号, bool) */
+#define OFF_GETFLAGVALUE 0x3cc108UL    /* FieldClass::GetFlagValue(int 組, int 番号) */
+#define FC_FLAG_BANK 0xe474
+typedef void (*SetFlagFn)(void *field, int cat, int id, int v);
+static void world_castle_reset(void *field)
+{
+    static const short off[] = { 450, 451, 453, 456 }, on[] = { 454, 455, 457, 458, 459, 460, 461, 462, 466 };
+    SetFlagFn sf = (SetFlagFn)(g_base + OFF_SETFLAG);
+    int bank = RD(int, field, FC_FLAG_BANK);
+    RD(int, field, FC_FLAG_BANK) = 1;
+    int was = ((int (*)(void *, int, int))(g_base + OFF_GETFLAGVALUE))(field, 1, 450);
+    for (unsigned i = 0; i < sizeof(off) / sizeof(off[0]); i++) sf(field, 1, off[i], 0);
+    for (unsigned i = 0; i < sizeof(on) / sizeof(on[0]); i++) sf(field, 1, on[i], 1);
+    RD(int, field, FC_FLAG_BANK) = bank;
+    LOGI("world: castle flags reset (450 was %d)", was);
+}
 /* LoadMap の行き先を書き換える。prevCh・prevMap＝今いる地図 */
 static void world_redirect(void *field, int prevCh, int prevMap, int *map, int *x, int *y, int *dir, int resume)
 {
@@ -3722,7 +3748,7 @@ static void world_redirect(void *field, int prevCh, int prevMap, int *map, int *
             break;
         case 801:  nc = 2; nm = 300;  nx = 16; ny = 28; nd = 0; break;            /* ブラスカの村 */
         case 802:  nc = 6; nm = 800;  nx = 21; ny = 52; nd = 0; break;            /* 産業都市ファブリカ */
-        case 803:  nc = 8; nm = 1100; nx = 34; ny = 50; nd = 0; break;            /* ブルトガング城 */
+        case 803:  nc = 8; nm = 1100; nx = 34; ny = 50; nd = 0; world_castle_reset(field); break;   /* ブルトガング城 */
         case 2000: nc = 8; nm = 1000; nx = 22; ny = 42; nd = 0; break;            /* ブルトガングの町 */
         case 1300: nc = 3; nm = 1100; nx = 17; ny = 47; nd = 0; break;            /* 天空樹の跡 → アルフヘイム */
         }
@@ -3756,8 +3782,6 @@ static void world_redirect(void *field, int prevCh, int prevMap, int *map, int *
 }
 /* グルグ火山に世界地図から入ったとき：暗黒騎士編の世界地図の入り口は、行き先を決める前に組1 の 228 番と
    組3 の 480〜489 番を下ろしている。足した入り口は終章の記録の上で動くので、章が切り替わったあとに同じことをする */
-#define OFF_SETFLAG 0x3cc284UL         /* FieldClass::SetFlag(int 組, int 番号, bool) */
-typedef void (*SetFlagFn)(void *field, int cat, int id, int v);
 static void world_volcano_enter(void *field, int prevCh, int prevMap)
 {
     void *game = game_inst();
@@ -3789,6 +3813,10 @@ static void world_map1_tiles(unsigned char *d)
     world_tile(ids, W, 175, 103, 0x3c, 0x11d);
     world_tile(ids, W, 62, 158, 0x3b, 0x11c);           /* 産業都市ファブリカ */
     world_tile(ids, W, 63, 158, 0x3c, 0x11d);
+    world_tile(ids, W, 234, 100, 0x17, 0x20);           /* 1.1.31: 天空樹の根元。砂地（木の跡）の奥を森、足元を草地に */
+    world_tile(ids, W, 235, 100, 0x18, 0x20);
+    world_tile(ids, W, 234, 101, 0x19, 0x01);
+    world_tile(ids, W, 235, 101, 0x1a, 0x01);
 }
 /* 世界地図に足すイベント：グルグ火山の入り口と、天空樹の絵（レンジャー編の世界地図にある2つと同じ見出し） */
 static void world_map1_prepare(unsigned char *blob)
@@ -3830,6 +3858,40 @@ static void world_map1_prepare(unsigned char *blob)
     unsigned char ln[] = { 0x04, 0x22, (u8)(maxid + 2), 0xff, 0xd0 };
     ev_append_once(blob, maxid + 5, ln, sizeof(ln), 1);
 }
+/* このイベントの中だけ、旗（組 cat の id 番）が v であるものとして動かす。
+   現れる条件：成り立つものは条件なしに、成り立たないものは決して成り立たない条件（組5 の 10 番が下りている）にする。
+   台本の「もし 旗 と 定数」（26バイトの行）：結果が決まるので、必ず成り立つ／成り立たない比較（組5 の 10 番 と 1）に置き換える */
+static void world_force_flag(unsigned char *h, int cnt, int cat, int id, int v)
+{
+    for (int k = 0; k < 2; k++) {
+        unsigned char *c = h + 9 + k * 5;                       /* [0]有効 [1]組 [2..3]番号 [4]値 */
+        if (!c[0] || c[1] != cat || be16(c + 2) != id) continue;
+        if (c[4] == v) c[0] = 0; else { c[1] = 5; c[2] = 0; c[3] = 10; c[4] = 0; }
+    }
+    unsigned char *q = h + 0x41;
+    for (int k = 0; k < cnt; k++) {
+        if (q[0] == 26 && q[1] == 0x3d && q[4] == 1 && q[7] == 0 && q[8] == cat && be32(q + 9) == id &&
+            q[13] == 0x08 && q[14] == 0x02 && q[23] == 0 && q[24] <= 5) {
+            int c = be32(q + 19), t = 0;
+            switch (q[24]) {
+            case 0: t = v == c; break;
+            case 1: t = v != c; break;
+            case 2: t = v > c;  break;
+            case 3: t = v < c;  break;
+            case 4: t = v >= c; break;
+            case 5: t = v <= c; break;
+            }
+            q[8] = 5; q[9] = 0; q[10] = 0; q[11] = 0; q[12] = 10;
+            q[19] = 0; q[20] = 0; q[21] = 0; q[22] = 1;
+            q[24] = t ? 0 : 1;
+        }
+        q += 1 + q[0];
+    }
+}
+/* 1.1.31: ブルトガング城（ナイト編の地図）。ナイト編を終えた記録では「玉座の場面が済んだ」印（組1 の 450 番）が立っていて、
+   入るとピンチの曲になり脱出の場面が進む。世界地図から入った時点で、城の中だけで使う印を
+   「玉座の場面より前・仕掛けはすべて解いた」状態に書き換える：450・451・453・456 を下ろし、454・455・457〜462・466 を立てる。
+   城の外の地図でも使う 80（敵が出る）・81・452 は記録を変えず、城の中の台本だけ 1・0・0 であるものとして動かす（下の world_place_event） */
 /* 元の章の地図の台本のうち、終章で入ると困るところ */
 static void world_place_event(unsigned char *h, int cnt, int wmode)
 {
@@ -3840,6 +3902,15 @@ static void world_place_event(unsigned char *h, int cnt, int wmode)
     if (wch == 0 && g_curMap == 2009 && h[2] == 7 && h[3] == 16 && h[8] == 6) h[8] = 0;
     /* 天空樹への洞窟の奥：終章では入った瞬間に天空樹への道をふさぐ（組5 の 10 番が立っていれば地図を書き換える台本を呼ぶ）。
        光・闇の姿では条件を逆にしてふさがない */
+    if (wmode && wch == 8 && g_curMap >= 1100 && g_curMap <= 1156) {
+        world_force_flag(h, cnt, 1, 80, 1);
+        world_force_flag(h, cnt, 1, 81, 0);
+        world_force_flag(h, cnt, 1, 452, 0);
+        /* 玉座の間の玉座の相手（話しかけると長い場面が始まる）は出さない */
+        if (g_curMap == 1141 && h[2] == 11 && h[3] == 5 && h[8] == 1 && be16(h + 0x2b) == 181) {
+            h[9] = 1; h[10] = 5; h[11] = 0; h[12] = 10; h[13] = 0;
+        }
+    }
     /* 1.1.30: アルフヘイムの家と店（レンジャー編と終章の共用）。組5 の 11 番（終章）が立っていると、廃墟の曲を流し、
        店の人と住人を出さず、出口が終章のアルフヘイムになる。光・闇の姿では立っていないものとして動かす：
        現れる条件「11番が下りている」は条件なしに、「立っている」は決して成り立たない条件（10番が下りている）にし、
