@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.33"
+#define FFLMOD_VERSION "1.1.34"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -6392,14 +6392,14 @@ static void alarm_item(void *game)
     LOGI("alarm: item %d ready (flags %x)", ALARM_ID, RD(unsigned short, a, 0x20));
 }
 
-static int alarm_tier(int ch, int form)
+static int alarm_tier(int ch, int form, int *maps)
 {
     unsigned key = (unsigned)((ch << 16) | (form & 0xffff)) << 2;
     int lo = 0, hi = (int)(sizeof(k_alarmTab) / sizeof(k_alarmTab[0])) - 1;
     while (lo <= hi) {
         int m = (lo + hi) / 2;
         unsigned v = k_alarmTab[m] & ~3u;
-        if (v == key) return (int)(k_alarmTab[m] & 3);
+        if (v == key) { *maps = k_alarmMaps[m]; return (int)(k_alarmTab[m] & 3); }
         if (v < key) lo = m + 1; else hi = m - 1;
     }
     return 0;
@@ -6421,7 +6421,7 @@ static int alarm_scan(void *game, void *field, int lg, int *form)
     int x = ((RefPartyFn)(g_base + OFF_REFPARTY))(field, 0, 1, 1), y = ((RefPartyFn)(g_base + OFF_REFPARTY))(field, 0, 1, 2);
     int ch = RD(int, game, G_CHAPTER);
     int here = 0;
-    int bestT = 9, bestA = 1 << 30, bestW = 1 << 30, bestI = -1, ties = 0;     /* 今いる区画の対象 */
+    int bestT = 9, bestA = 1 << 30, bestM = 1 << 30, bestW = 1 << 30, bestI = -1, ties = 0;     /* 今いる区画の対象 */
     int lowW = 1 << 30, lowI = -1, lowTies = 0;                /* マップ全体で一番重みの低い行 */
     for (int i = 0; i < n && i < 64; i++) {
         int *r = e + i * 6;
@@ -6430,11 +6430,12 @@ static int alarm_scan(void *game, void *field, int lg, int *form)
         int in = x >= r[2] && x <= r[4] && y >= r[3] && y <= r[5];
         if (in) here = 1;
         if (!lg) { if (here) break; continue; }
-        int t = alarm_tier(ch, f);
-        /* 1.1-pre6: 同じ段では区画の狭い方（その場所でしか出ない敵）を先に、同じ広さなら重みの低い方 */
+        int mp = 255, t = alarm_tier(ch, f, &mp);
+        /* 1.1-pre6: 同じ段では区画の狭い方（その場所でしか出ない敵）を先に、同じ広さなら重みの低い方
+           1.1.34: 同じ広さなら、まず出るマップの少ない方（ブルトガング城の金龍の部屋では、城じゅうに出るマジックポットより金龍） */
         int ar = (r[4] - r[2] + 1) * (r[5] - r[3] + 1);
-        if (in && t && (t < bestT || (t == bestT && (ar < bestA || (ar == bestA && w < bestW))))) { bestT = t; bestA = ar; bestW = w; bestI = i; ties = 1; }
-        else if (in && t && t == bestT && ar == bestA && w == bestW && alarm_rand() % (unsigned)++ties == 0) bestI = i;
+        if (in && t && (t < bestT || (t == bestT && (ar < bestA || (ar == bestA && (mp < bestM || (mp == bestM && w < bestW))))))) { bestT = t; bestA = ar; bestM = mp; bestW = w; bestI = i; ties = 1; }
+        else if (in && t && t == bestT && ar == bestA && mp == bestM && w == bestW && alarm_rand() % (unsigned)++ties == 0) bestI = i;
         if (w < lowW) { lowW = w; lowI = i; lowTies = 1; }
         else if (w == lowW && alarm_rand() % (unsigned)++lowTies == 0) lowI = i;
     }
