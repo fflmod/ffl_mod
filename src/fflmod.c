@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.37"
+#define FFLMOD_VERSION "1.1.38"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -3874,9 +3874,6 @@ static void world_map1_tiles(unsigned char *d)
     world_tile(ids, W, 235, 101, 0x1a, 0x01);
 }
 static int g_worldTreeId;              /* 世界地図に足した天空樹の絵の番号（0 はなし） */
-static int g_worldShipId;              /* 1.1.37: 世界地図に足したルサルカの船の絵の番号（0 はなし） */
-#define WORLD_SHIP_DX   (-16)
-#define WORLD_SHIP_DY   (-12)
 #define OFF_CHARA_OF_EV 0x3b6880UL     /* FieldClass::GetCharaOfEventID(int)。+0x34＝絵を横へずらす値（命令 0x22 が書く） */
 #define WORLD_TREE_DX   (-48)
 static void world_tree_fix(void *field)
@@ -3885,11 +3882,6 @@ static void world_tree_fix(void *field)
     if (!game || !field || !g_worldTreeId || g_curMap != 1 || RD(int, game, G_CHAPTER) != 11 || !world_mode(game)) return;
     int *c = ((int *(*)(void *, int))(g_base + OFF_CHARA_OF_EV))(field, g_worldTreeId);
     if (c && RD(int, c, 0x34) != WORLD_TREE_DX) RD(int, c, 0x34) = WORLD_TREE_DX;
-    if (g_worldShipId) {
-        c = ((int *(*)(void *, int))(g_base + OFF_CHARA_OF_EV))(field, g_worldShipId);
-        if (c && RD(int, c, 0x34) != WORLD_SHIP_DX) RD(int, c, 0x34) = WORLD_SHIP_DX;
-        if (c && RD(int, c, 0x38) != WORLD_SHIP_DY) RD(int, c, 0x38) = WORLD_SHIP_DY;
-    }
 }
 /* 1.1.37: 元の章の地図に足すイベント。
    ・グルグ火山の奥の部屋（章5 地図808）：脱出路への扉のマスに、通れない「調べる場所」を置く。調べると暗黒騎士編の
@@ -3954,10 +3946,11 @@ static void world_map1_prepare(unsigned char *blob)
     if (maxid + 7 > 0xff) return;
     {
         /* 1.1.37: ルサルカの桟橋の先に、船（吟遊詩人編の船の絵、下向き＝船首が手前）を停泊させる。飾りで、乗れない。
-           絵の位置（右舷が桟橋の先端につく）は world_tree_fix が直接ずらす */
-        static const unsigned char k_shipHdr[0x3f] = { 0x00, 0x00, 13, 129, 0x01, 0x01, 0x00, 0x00, 0x00,
+           1.1.38: 吟遊詩人編でルサルカに着いたときと同じく、桟橋（14,128）のすぐ西隣のマスにそのまま置く
+           （章4 の世界地図では桟橋 (70,96) に対して船を (69,96) へ置く。1.1.37 は1マス下に置いて絵をずらしたが、大きくずれた） */
+        static const unsigned char k_shipHdr[0x3f] = { 0x00, 0x00, 13, 128, 0x01, 0x01, 0x00, 0x00, 0x00,
             [0x28] = 0x0b, 0x02, 0x02, 0x00, 0x8b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x01, 0x02, 0x02, 0x00, 0x00, 0x02 };
-        if (ev_append(blob, k_shipHdr, maxid + 7, 0, 0, 0)) g_worldShipId = maxid + 7;
+        ev_append(blob, k_shipHdr, maxid + 7, 0, 0, 0);
     }
     {
         unsigned char w2[0x3f];
@@ -4770,7 +4763,7 @@ static int hook_LoadMap(void *field, int map, int layer, int x, int y, int dir, 
     world_redirect(field, prevCh, prevMap, &map, &x, &y, &dir, resume & 1);
     g_curMap = map;
     if (field) ((SetFlagFn)(g_base + OFF_SETFLAG))(field, 0, EV_ONCE_FLAG, 0);
-    if (map != 1) { g_worldTreeId = 0; g_worldShipId = 0; }
+    if (map != 1) g_worldTreeId = 0;
     int r = g_origLoadMap(field, map, layer, x, y, dir, resume);
     world_tree_fix(field);
     world_volcano_enter(field, prevCh, prevMap);
