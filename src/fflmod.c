@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.35"
+#define FFLMOD_VERSION "1.1.36"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -1991,6 +1991,7 @@ static int world_skip(int map)
 static int world_bgm(int ch, int map, int v, int mode)
 {
     if (ch != 11) {
+        if (ch == 0 && map == 1009) return 26;      /* 1.1.36: クリスタルルーム（崩落前）は神殿の曲のまま */
         if (v == 23) return mode == 1 ? 21 : 22;
         if (v == 17) {                              /* 黄昏用のコピーの町 → 元の章の町の曲 */
             if (ch == 5 && map == 310) return 11;                                   /* ドワーフの集落アウレ */
@@ -2049,6 +2050,7 @@ static int world_place_chip(unsigned char *c, int mode, int ch)
     if (mode == 2) {
         if ((a == 2 || a == 5 || a == 11 || a == 12 || a == 14) && b == 0) nb = 1;
         else if (a == 13 && (b == 0 || b == 2)) nb = 1;
+        else if (a == 9 && b == 0 && ch == 2) nb = 1;           /* 1.1.36: ディスト（竜騎士編）のまわりの森と山 */
         else if ((a == 24 || a == 25) && b == 1 && ch != 3) nb = 0;
     } else if (mode == 1) {
         if ((a == 24 || a == 25) && b == 0 && ch == 3) nb = 1;
@@ -2142,6 +2144,17 @@ static void world_pal(u8 *r)
         np = h == MC46_PAL_FNV ? k_worldPal46L : h == MC47_PAL_FNV ? k_worldPal47L : 0;
     if (!np && mode == 1 && RD(int, game, G_CHAPTER) == 5)      /* 1.1.31: グルグ火山の外（暗黒騎士編の地図だけ） */
         np = h == MC40_PAL_FNV ? k_worldPal40L : h == MC41_PAL_FNV ? k_worldPal41L : 0;
+    if (mode == 2 && RD(int, game, G_CHAPTER) == 11 && g_curMap == 1 && h == MC1D_PAL_FNV) {    /* 1.1.36: 墜落跡の木 */
+        u8 *idx = r + 4 + 1024;
+        for (int i = 0; i < 512 * 512; i++)
+            for (unsigned k = 0; k < sizeof(k_wreckMerge) / sizeof(k_wreckMerge[0]); k++)
+                if (idx[i] == k_wreckMerge[k][0]) { idx[i] = k_wreckMerge[k][1]; break; }
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 128; x++) idx[(480 + y) * 512 + x] = k_wreckTile[y * 128 + x];
+        for (int i = 0; i < 1024; i++) r[4 + i] = k_wreckPal[i];
+        LOGI("world: wreck trees recoloured");
+        return;
+    }
     if (!np && mode == 2 && RD(int, game, G_CHAPTER) == 0)      /* 1.1.35: ルクス城・リーン城の外（闇用の素材の屋根とペナントを元の色に） */
         np = h == MC5D_PAL_FNV ? k_worldPal5D : 0;
     if (!np)                 /* 1.1.28: アヴァロン帝国城の外まわり（黄昏の色しかない） */
@@ -3689,6 +3702,8 @@ static const WorldPlace k_worldPlace[] = {
     /* ブルトガングの町 */   { { {-1, -1}, {193, 166}, {192, 165}, {195, 165} }, { {8, 1000, 1009}, {-1, 0, 0}, {-1, 0, 0} } },
     /* アルフヘイム・天空樹 */ { { {-1, -1}, {235, 103}, {-1, -1}, {-1, -1} }, { {3, 1100, 1110}, {3, 1300, 1327}, {-1, 0, 0} } },
     /* グルグ火山 */         { { {-1, -1}, {75, 111}, {-1, -1}, {-1, -1} }, { {5, 800, 819}, {-1, 0, 0}, {-1, 0, 0} } },
+    /* 1.1.36: ディストの町 */ { { {-1, -1}, {48, 98}, {-1, -1}, {-1, -1} }, { {2, 500, 510}, {1, 500, 510}, {-1, 0, 0} } },
+    /* 1.1.36: 港町ルサルカ */ { { {-1, -1}, {16, 129}, {-1, -1}, {-1, -1} }, { {4, 200, 207}, {-1, 0, 0}, {-1, 0, 0} } },
 };
 #define WORLD_NPLACE ((int)(sizeof(k_worldPlace) / sizeof(k_worldPlace[0])))
 static const WorldPlace *world_place_of(int ch, int map)
@@ -3758,6 +3773,8 @@ static void world_redirect(void *field, int prevCh, int prevMap, int *map, int *
         case 803:  nc = 8; nm = 1100; nx = 34; ny = 50; nd = 0; break;   /* ブルトガング城 */
         case 2000: nc = 8; nm = 1000; nx = 22; ny = 42; nd = 0; break;            /* ブルトガングの町 */
         case 1300: nc = 3; nm = 1100; nx = 17; ny = 47; nd = 0; break;            /* 天空樹の跡 → アルフヘイム */
+        case 1850: nc = 2; nm = 500;  nx = 23; ny = 38; nd = 0; break;            /* 1.1.36: ディストの町（竜騎士編） */
+        case 900:  nc = 4; nm = 200;  nx = 38; ny = 42; nd = 0; break;            /* 1.1.36: 港町ルサルカ（吟遊詩人編） */
         }
         if (nc < 0) return;
         LOGI("world: enter %d/%d instead of 11/%d (dir %d)", nc, nm, *map, pdir);
@@ -3828,10 +3845,22 @@ static void world_map1_tiles(unsigned char *d)
     world_tile(ids, W, 175, 103, 0x3c, 0x11d);
     world_tile(ids, W, 62, 158, 0x3b, 0x11c);           /* 産業都市ファブリカ */
     world_tile(ids, W, 63, 158, 0x3c, 0x11d);
-    world_tile(ids, W, 234, 100, 0x17, 0x20);           /* 1.1.31: 天空樹の根元。砂地（木の跡）の奥を森、足元を草地に */
-    world_tile(ids, W, 235, 100, 0x18, 0x20);
+    world_tile(ids, W, 15, 128, 0x3b, 0x11c);           /* 1.1.36: 港町ルサルカ */
+    world_tile(ids, W, 16, 128, 0x3c, 0x11d);
+    world_tile(ids, W, 234, 100, 0x17, 0x01);           /* 天空樹の根元。砂地（木の跡）を草地に（1.1.31 は奥を森にしていた。1.1.36 で奥も草地） */
+    world_tile(ids, W, 235, 100, 0x18, 0x01);
     world_tile(ids, W, 234, 101, 0x19, 0x01);
     world_tile(ids, W, 235, 101, 0x1a, 0x01);
+}
+static int g_worldTreeId;              /* 世界地図に足した天空樹の絵の番号（0 はなし） */
+#define OFF_CHARA_OF_EV 0x3b6880UL     /* FieldClass::GetCharaOfEventID(int)。+0x34＝絵を横へずらす値（命令 0x22 が書く） */
+#define WORLD_TREE_DX   (-48)
+static void world_tree_fix(void *field)
+{
+    void *game = game_inst();
+    if (!game || !field || !g_worldTreeId || g_curMap != 1 || RD(int, game, G_CHAPTER) != 11 || !world_mode(game)) return;
+    int *c = ((int *(*)(void *, int))(g_base + OFF_CHARA_OF_EV))(field, g_worldTreeId);
+    if (c && RD(int, c, 0x34) != WORLD_TREE_DX) RD(int, c, 0x34) = WORLD_TREE_DX;
 }
 /* 世界地図に足すイベント：グルグ火山の入り口と、天空樹の絵（レンジャー編の世界地図にある2つと同じ見出し） */
 static void world_map1_prepare(unsigned char *blob)
@@ -3856,17 +3885,28 @@ static void world_map1_prepare(unsigned char *blob)
        絵は置いたマスの1マス右を中心に描かれ、レンジャー編は -32 で置いたマスの真上に戻している。
        終章の村は2マス幅なので、右の家のマス (235,101) に置いて -48 ずらし、2軒の真ん中に立てる。
        左半分の足元 (234,101) には絵のない通れないイベントを、1段上にはレンジャー編と同じ見えない仕掛けを置く */
+    /* 1.1.36: 当たり判定は絵から外し、根元の2マスと1段上に置いた見えないイベントに持たせる。この3つは「乗り物に乗っていない」
+       （組0 の 14 番が下りている。共通イベント 0x010c が乗るとき立て、降りるとき下ろす）間だけ現れるので、飛空艇では越えられる。
+       絵を横へずらす値は、命令が動くのを待たずに world_tree_fix が直接入れる（飛空艇に乗って地図が読み直された瞬間に、
+       ずらす前の位置で1回描かれていた） */
     static const unsigned char k_treeHdr[0x3f] = {
-        0x00, 0x00, 235, 101, 0x01, 0x01, 0x01, 0x00, 0x01, [0x28] = 0x09, 0x01, 0x01, 0x00, 0x0a, 0x01, 0x00, 0x00,
+        0x00, 0x00, 235, 101, 0x01, 0x01, 0x00, 0x00, 0x01, [0x28] = 0x09, 0x01, 0x01, 0x00, 0x0a, 0x01, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00, 0x20, 0x02, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00 };
-    static const unsigned char k_treeWall[0x3f] = { 0x00, 0x00, 234, 101, 0x01, 0x01, 0x01, 0x00, 0x01,
+    static const unsigned char k_treeWall[0x3f] = { 0x00, 0x00, 234, 101, 0x01, 0x01, 0x01, 0x00, 0x01, 0x01, 0x00, 0x00, 14, 0x00,
         [0x33] = 0x02, 0x02, 0x00, 0x00, 0x06, 0x02, 0x00, 0x00, 0x02 };   /* 絵のない「調べる場所」と同じ並び */
     static const unsigned char k_treeBack[0x3f] = {
-        0x00, 0x00, 233, 100, 0x04, 0x01, 0x01, 0x01, 0x01, [0x28] = 0x09, 0x01, 0x01, 0x00, 0x0a, 0x01, 0x01 };
+        0x00, 0x00, 233, 100, 0x04, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 14, 0x00, [0x28] = 0x09, 0x01, 0x01, 0x00, 0x0a, 0x01, 0x01 };
     unsigned char h[0x3f];
     for (int k = 0; k < 0x3f; k++) h[k] = k_treeHdr[k];
     h[0x2d] = (unsigned char)(mode == 2 ? 1 : 0);               /* 絵の色違い：0＝光の世界の緑、1＝闇の世界（レンジャー編）の色 */
-    if (maxid + 5 > 0xff) return;
+    if (maxid + 6 > 0xff) return;
+    {
+        unsigned char w2[0x3f];
+        for (int k = 0; k < 0x3f; k++) w2[k] = k_treeWall[k];
+        w2[2] = 235;
+        ev_append(blob, w2, maxid + 6, 0, 0, 0);
+    }
+    g_worldTreeId = maxid + 2;
     ev_append(blob, h, maxid + 2, 0, 0, 0);
     ev_append(blob, k_treeWall, maxid + 3, 0, 0, 0);
     ev_append(blob, k_treeBack, maxid + 4, 0, 0, 0);
@@ -3907,12 +3947,95 @@ static void world_force_flag(unsigned char *h, int cnt, int cat, int id, int v)
    入るとピンチの曲になり脱出の場面が進む。世界地図から入った時点で、城の中だけで使う印を
    「玉座の場面より前・仕掛けはすべて解いた」状態に書き換える：450・451・456 を下ろし、453〜455・457〜462・466 を立てる。
    城の外の地図でも使う 80（敵が出る）・81・452（広間の場面が済んだ）は記録を変えず、城の中の台本だけ 1・0・1 であるものとして動かす（下の world_place_event） */
+/* 台本の「もし」（26バイトの行）を、必ず成り立つ／成り立たない比較（組5 の 10 番 と 1）に置き換える */
+static void world_if_const(unsigned char *q, int truth)
+{
+    q[4] = 1; q[5] = 0; q[6] = 0; q[7] = 0; q[8] = 5; q[9] = 0; q[10] = 0; q[11] = 0; q[12] = 10;
+    q[13] = 0x08; q[14] = 0x02; q[19] = 0; q[20] = 0; q[21] = 0; q[22] = 1; q[23] = 0; q[24] = truth ? 0 : 1;
+}
+/* このイベントを決して現れなくする */
+static void world_ev_hide(unsigned char *h) { h[9] = 1; h[10] = 5; h[11] = 0; h[12] = 10; h[13] = 0; }
 /* 元の章の地図の台本のうち、終章で入ると困るところ */
 static void world_place_event(unsigned char *h, int cnt, int wmode)
 {
     void *game = game_inst();
     if (!world_in_final(game)) return;
     int wch = RD(int, game, G_CHAPTER);
+    /* 1.1.36: グルグ火山の奥の部屋（ボスを倒したあとの記録）。入った瞬間のピンチの曲、戻ろうとすると押し戻される床、
+       脱出路へ出る奥の扉を止める。どの姿でも */
+    if (wch == 5 && g_curMap == 808) {
+        if (h[8] == 4) {
+            unsigned char *q = h + 0x41;
+            for (int k = 0; k + 1 < cnt; k++) {
+                unsigned char *nq = q + 1 + q[0];
+                if (q[0] == 26 && q[1] == 0x3d && q[4] == 1 && q[7] == 0 && q[8] == 1 && be32(q + 9) == 59 &&
+                    be32(q + 19) == 1 && q[24] == 0 && nq[1] == 0x35) world_if_const(q, 0);
+                q = nq;
+            }
+        }
+        if (h[7] == 1 && h[8] == 6 && h[2] == 7 && h[3] == 13) h[8] = 0;
+        if (h[8] == 6 && h[2] == 10 && h[3] == 4 && be16(h + 0x2b) == 101) h[8] = 0;
+    }
+    /* 1.1.36: クリスタルの神殿（先）のクリスタルルーム。暁の章を終えた記録では扉が崩落後の部屋へつながる（組1 の 12 番）。
+       光・闇の姿では崩落前の部屋へ送り、その部屋の場面（クリスタルを調べると始まる冒頭の場面、曲を止める・変える処理、
+       クリスタルが震える演出）を止める。クリスタルは割れていない方（115・116 が下りている姿）を出す */
+    if (wmode && wch == 0 && g_curMap == 1005) world_force_flag(h, cnt, 1, 12, 0);
+    if (wmode && wch == 0 && g_curMap == 1009) {
+        world_force_flag(h, cnt, 1, 109, 0);
+        world_force_flag(h, cnt, 1, 115, 0);
+        world_force_flag(h, cnt, 1, 116, 0);
+        world_force_flag(h, cnt, 2, 0, 0);
+        world_force_flag(h, cnt, 2, 1, 0);
+        if (h[7] == 0 && h[8] == 1 && h[2] == 12 && h[3] == 8 && cnt > 100) h[8] = 0;
+        if (h[8] == 4) {
+            unsigned char *q = h + 0x41;
+            for (int k = 0; k + 1 < cnt; k++) {
+                unsigned char *nq = q + 1 + q[0];
+                if (q[0] == 26 && q[1] == 0x3d && q[4] == 3 && q[8] == 3 && be32(q + 9) == 0 && nq[1] == 0x37) world_if_const(q, 0);
+                q = nq;
+            }
+        }
+    }
+    /* 1.1.36: ディストの町（竜騎士編）。町の外は竜騎士編の地図に送る（world_redirect）。初めて着いたときの墓の場面は
+       済んだもの（組1 の 200 番）とする。建物の中は終章でも竜騎士編の地図で、組5 の 10 番（終章）が立っていると住人を出さず、
+       廃墟の曲を流し、出口が終章の町になる。光・闇の姿では立っていないものとして動かす（宝箱の中身の分岐は触らない） */
+    if (wmode && (wch == 2 || wch == 1) && g_curMap == 500) world_force_flag(h, cnt, 1, 200, 1);
+    if (wmode && (wch == 2 || wch == 1) && g_curMap >= 501 && g_curMap <= 510) {
+        for (int k = 0; k < 2; k++) {
+            unsigned char *c = h + 9 + k * 5;
+            if (!c[0] || c[1] != 5 || c[2] != 0 || c[3] != 10) continue;
+            if (c[4] == 0) c[0] = 0; else c[4] = 0;
+        }
+        if (h[8] == 4) {
+            unsigned char *q = h + 0x41;
+            for (int k = 0; k < cnt; k++) {
+                if (q[0] == 26 && q[1] == 0x3d && q[4] == 1 && q[8] == 5 && q[9] == 0 && q[10] == 0 && q[11] == 0 && q[12] == 10 &&
+                    q[23] == 0 && q[24] <= 1) q[24] ^= 1;
+                q += 1 + q[0];
+            }
+        }
+    }
+    /* 1.1.36: 港町ルサルカ（吟遊詩人編）。歌の事件が片付いた昼の町にする：163（夜の町）を下ろし、162（着いたときの場面）・
+       160・171（港の場面）・168・169（地下水道に初めて入る場面）は済んだものとする。地下水道の入り口は開いたまま。
+       港の船は、乗ると吟遊詩人編の海へ出るので調べられなくする */
+    if (wmode && wch == 4 && g_curMap >= 200 && g_curMap <= 207) {
+        world_force_flag(h, cnt, 1, 163, 0);
+        world_force_flag(h, cnt, 1, 162, 1);
+        world_force_flag(h, cnt, 1, 160, 1);
+        world_force_flag(h, cnt, 1, 171, 1);
+        world_force_flag(h, cnt, 1, 168, 1);
+        world_force_flag(h, cnt, 1, 169, 1);
+        if (g_curMap == 201 && h[8] == 1 && h[2] == 11 && h[3] == 16 && be16(h + 0x2b) == 153) h[8] = 0;
+    }
+    /* 1.1.36: 元の章をクリアしていると現れる「次の章へ移る次元のほころび」（章の番号＝組5 の 0 番を書き換える）は、
+       終章で使うと章そのものが切り替わるので、光・闇の姿では出さない（ファブリカ・アルフヘイム・ルサルカ） */
+    if (wmode && wch != 11 && world_is_place(wch, g_curMap)) {
+        unsigned char *q = h + 0x41;
+        for (int k = 0; k < cnt; k++) {
+            if (q[0] == 17 && q[1] == 0x03 && q[2] == 0x09 && q[5] == 0x05 && q[6] == 0 && q[7] == 0) { world_ev_hide(h); break; }
+            q += 1 + q[0];
+        }
+    }
     /* クリスタルの神殿（後）5階：踏むと帝国の罠の場面が始まる → 起動しないようにする */
     if (wch == 0 && g_curMap == 2009 && h[2] == 7 && h[3] == 16 && h[8] == 6) h[8] = 0;
     /* 天空樹への洞窟の奥：終章では入った瞬間に天空樹への道をふさぐ（組5 の 10 番が立っていれば地図を書き換える台本を呼ぶ）。
@@ -3965,6 +4088,7 @@ static void world_tick(void)
     void *game = game_inst();
     if (!game || RD(int, game, G_CHAPTER) != 11) return;
     u8 *field = (u8 *)game + G_FIELD;
+    world_tree_fix(field);
     volatile int *w = (volatile int *)(field + F_WORKVAR + WORLD_WORK * 4);
     int slot = *w - WORLD_MAGIC;
     if (slot != 1 && slot != 2) return;
@@ -4552,7 +4676,9 @@ static int hook_LoadMap(void *field, int map, int layer, int x, int y, int dir, 
     world_redirect(field, prevCh, prevMap, &map, &x, &y, &dir, resume & 1);
     g_curMap = map;
     if (field) ((SetFlagFn)(g_base + OFF_SETFLAG))(field, 0, EV_ONCE_FLAG, 0);
+    if (map != 1) g_worldTreeId = 0;
     int r = g_origLoadMap(field, map, layer, x, y, dir, resume);
+    world_tree_fix(field);
     world_volcano_enter(field, prevCh, prevMap);
     slow_magic_apply();
     return r;
