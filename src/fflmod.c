@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.32"
+#define FFLMOD_VERSION "1.1.33"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -3753,7 +3753,7 @@ static void world_redirect(void *field, int prevCh, int prevMap, int *map, int *
             break;
         case 801:  nc = 2; nm = 300;  nx = 16; ny = 28; nd = 0; break;            /* ブラスカの村 */
         case 802:  nc = 6; nm = 800;  nx = 21; ny = 52; nd = 0; break;            /* 産業都市ファブリカ */
-        case 803:  nc = 8; nm = 1100; nx = 34; ny = 50; nd = 0; world_castle_reset(field); break;   /* ブルトガング城 */
+        case 803:  nc = 8; nm = 1100; nx = 34; ny = 50; nd = 0; break;   /* ブルトガング城 */
         case 2000: nc = 8; nm = 1000; nx = 22; ny = 42; nd = 0; break;            /* ブルトガングの町 */
         case 1300: nc = 3; nm = 1100; nx = 17; ny = 47; nd = 0; break;            /* 天空樹の跡 → アルフヘイム */
         }
@@ -3761,8 +3761,12 @@ static void world_redirect(void *field, int prevCh, int prevMap, int *map, int *
         LOGI("world: enter %d/%d instead of 11/%d (dir %d)", nc, nm, *map, pdir);
         RD(int, field, FC_REQ_CHAPTER) = nc;
         *map = nm; *x = nx; *y = ny; *dir = nd;
+        if (nc == 8 && nm == 1100) world_castle_reset(field);
         return;
     }
+    /* 1.1.33: 海底洞窟の側（池の泡）から城に入ったときも、正門から入ったときと同じ状態にする */
+    if (mode && rc == 8 && *map >= 1100 && *map <= 1156 && !(prevCh == 8 && prevMap >= 1100 && prevMap <= 1156))
+        world_castle_reset(field);
     if (!world_is_oldworld(rc, *map)) return;
     int fx = -1, fy = -1;                                                         /* 出るとき */
     const WorldPlace *pp = world_place_of(prevCh, prevMap);
@@ -3915,8 +3919,9 @@ static void world_place_event(unsigned char *h, int cnt, int wmode)
         world_force_flag(h, cnt, 1, 80, 1);
         world_force_flag(h, cnt, 1, 81, 0);
         /* 1.1.32: 入ってすぐの広間の場面（「ネズミが1匹…」）は 452 が下りていると始まるので、立っているものとする。
-           水路（1152）だけは逆：452 が立っていると海底洞窟へ抜ける泡が出るので、下りているものとする */
-        world_force_flag(h, cnt, 1, 452, g_curMap == 1152 ? 0 : 1);
+           1.1.33: 城の池（1152）の泡（海底洞窟と行き来する）も 452 が立っていると出る。1.1.32 で池だけ下りているものとして
+           泡を消していたのは誤り */
+        world_force_flag(h, cnt, 1, 452, 1);
         /* 玉座の間の玉座の相手（話しかけると長い場面が始まる）は出さない */
         if (g_curMap == 1141 && h[2] == 11 && h[3] == 5 && h[8] == 1 && be16(h + 0x2b) == 181) {
             h[9] = 1; h[10] = 5; h[11] = 0; h[12] = 10; h[13] = 0;
