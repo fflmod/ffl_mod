@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.34"
+#define FFLMOD_VERSION "1.1.35"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -2142,6 +2142,8 @@ static void world_pal(u8 *r)
         np = h == MC46_PAL_FNV ? k_worldPal46L : h == MC47_PAL_FNV ? k_worldPal47L : 0;
     if (!np && mode == 1 && RD(int, game, G_CHAPTER) == 5)      /* 1.1.31: グルグ火山の外（暗黒騎士編の地図だけ） */
         np = h == MC40_PAL_FNV ? k_worldPal40L : h == MC41_PAL_FNV ? k_worldPal41L : 0;
+    if (!np && mode == 2 && RD(int, game, G_CHAPTER) == 0)      /* 1.1.35: ルクス城・リーン城の外（闇用の素材の屋根とペナントを元の色に） */
+        np = h == MC5D_PAL_FNV ? k_worldPal5D : 0;
     if (!np)                 /* 1.1.28: アヴァロン帝国城の外まわり（黄昏の色しかない） */
         np = h == MC68_PAL_FNV ? (mode == 1 ? k_worldPal68L : k_worldPal68D) :
              h == MC69_PAL_FNV ? (mode == 1 ? k_worldPal69L : k_worldPal69D) : 0;
