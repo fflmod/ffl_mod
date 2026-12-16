@@ -44,7 +44,7 @@ static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2
 #define PROT_WRITE 2
 
 /* 版。公開に向けて 1.0 の系統にそろえた（1.0-pre1・1.0-pre2 は開発時の v4.07 と同じ中身。1.0-pre3 から本当のワイド表示） */
-#define FFLMOD_VERSION "1.1.36"
+#define FFLMOD_VERSION "1.1.37"
 static int g_curMap = -1;
 static void slow_magic_apply(void);     /* v3.32t: LoadMap で読み込み中のマップ番号 */
 
@@ -1991,7 +1991,6 @@ static int world_skip(int map)
 static int world_bgm(int ch, int map, int v, int mode)
 {
     if (ch != 11) {
-        if (ch == 0 && map == 1009) return 26;      /* 1.1.36: クリスタルルーム（崩落前）は神殿の曲のまま */
         if (v == 23) return mode == 1 ? 21 : 22;
         if (v == 17) {                              /* 黄昏用のコピーの町 → 元の章の町の曲 */
             if (ch == 5 && map == 310) return 11;                                   /* ドワーフの集落アウレ */
@@ -3830,8 +3829,30 @@ static void world_tile(unsigned char *ids, int W, int x, int y, int from, int to
     if ((q[0] | (q[1] << 8)) != from) { LOGE("world: tile (%d,%d) is %x, not %x", x, y, q[0] | (q[1] << 8), from); return; }
     q[0] = (unsigned char)to; q[1] = (unsigned char)(to >> 8);
 }
+/* 1.1.37: 天空樹の頂上（章3 地図1327）の空は夜空の絵で、月と星がタイルに描き込まれている。光の姿では、
+   星つきのタイルを星なしの同じ段のタイルに、月の4枚を空のタイルに替える */
+static void world_summit_tiles(unsigned char *d)
+{
+    void *game = game_inst();
+    if (!world_in_final(game) || RD(int, game, G_CHAPTER) != 3 || g_curMap != 1327 || world_mode(game) != 1) return;
+    int W = (d[4] << 8) | d[5], H = (d[6] << 8) | d[7], nl = d[0x15];
+    if (W <= 0 || H <= 0 || W > 512 || H > 512 || nl < 1 || nl > 8 || !d[0x16]) return;
+    unsigned char *ids = d + 0x16 + nl * 7;
+    for (int i = 0; i < W * H; i++) {
+        int t = ids[i * 2] | (ids[i * 2 + 1] << 8), n = t;
+        switch (t) {
+        case 0xb1: case 0xa5: case 0xa6: n = 0xb0; break;
+        case 0xc1: case 0xb5: case 0xb6: n = 0xc0; break;
+        case 0xc3: n = 0xc2; break;
+        case 0xe1: n = 0xe0; break;
+        case 0xf1: n = 0xf0; break;
+        }
+        if (n != t) { ids[i * 2] = (unsigned char)n; ids[i * 2 + 1] = (unsigned char)(n >> 8); }
+    }
+}
 static void world_map1_tiles(unsigned char *d)
 {
+    world_summit_tiles(d);
     void *game = game_inst();
     if (!game || RD(int, game, G_CHAPTER) != 11 || g_curMap != 1) return;
     int W = (d[4] << 8) | d[5], H = (d[6] << 8) | d[7], nl = d[0x15];
@@ -3853,6 +3874,9 @@ static void world_map1_tiles(unsigned char *d)
     world_tile(ids, W, 235, 101, 0x1a, 0x01);
 }
 static int g_worldTreeId;              /* 世界地図に足した天空樹の絵の番号（0 はなし） */
+static int g_worldShipId;              /* 1.1.37: 世界地図に足したルサルカの船の絵の番号（0 はなし） */
+#define WORLD_SHIP_DX   (-16)
+#define WORLD_SHIP_DY   (-12)
 #define OFF_CHARA_OF_EV 0x3b6880UL     /* FieldClass::GetCharaOfEventID(int)。+0x34＝絵を横へずらす値（命令 0x22 が書く） */
 #define WORLD_TREE_DX   (-48)
 static void world_tree_fix(void *field)
@@ -3861,6 +3885,34 @@ static void world_tree_fix(void *field)
     if (!game || !field || !g_worldTreeId || g_curMap != 1 || RD(int, game, G_CHAPTER) != 11 || !world_mode(game)) return;
     int *c = ((int *(*)(void *, int))(g_base + OFF_CHARA_OF_EV))(field, g_worldTreeId);
     if (c && RD(int, c, 0x34) != WORLD_TREE_DX) RD(int, c, 0x34) = WORLD_TREE_DX;
+    if (g_worldShipId) {
+        c = ((int *(*)(void *, int))(g_base + OFF_CHARA_OF_EV))(field, g_worldShipId);
+        if (c && RD(int, c, 0x34) != WORLD_SHIP_DX) RD(int, c, 0x34) = WORLD_SHIP_DX;
+        if (c && RD(int, c, 0x38) != WORLD_SHIP_DY) RD(int, c, 0x38) = WORLD_SHIP_DY;
+    }
+}
+/* 1.1.37: 元の章の地図に足すイベント。
+   ・グルグ火山の奥の部屋（章5 地図808）：脱出路への扉のマスに、通れない「調べる場所」を置く。調べると暗黒騎士編の
+     32 番の文「扉は固く閉ざされている。」が出る（どの姿でも）
+   ・クリスタルルーム（章0 地図1009、光・闇の姿）：クリスタルの手前のマスに、調べると文（WORLD_MSG+3）が出る場所を置く */
+static void world_place_prepare(unsigned char *blob)
+{
+    void *game = game_inst();
+    if (!world_in_final(game)) return;
+    int wch = RD(int, game, G_CHAPTER);
+    static const unsigned char k_doorHdr[0x3f] = { 0x00, 0x00, 10, 4, 0x01, 0x01, 0x01, 0x00, 0x01,     /* 元の扉と同じ絵（101） */
+        [0x28] = 0x14, 0x01, 0x01, 0x00, 0x65, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00, 0x04 };
+    static const unsigned char k_doorLines[] = { 8, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x72, 0x00 };
+    static const unsigned char k_cryHdr[0x3f] = { 0x00, 0x00, 12, 8, 0x01, 0x01, 0x01, 0x00, 0x01,
+        [0x33] = 0x02, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x02 };
+    static const unsigned char k_cryLines[] = { 8, 0x00, (WORLD_MSG + 3) >> 8, (WORLD_MSG + 3) & 0xff, 0x00, 0x00, 0x00, 0x72, 0x00 };
+    const unsigned char *hdr, *ln;
+    if (wch == 5 && g_curMap == 808) { hdr = k_doorHdr; ln = k_doorLines; }
+    else if (wch == 0 && g_curMap == 1009 && world_mode(game)) { hdr = k_cryHdr; ln = k_cryLines; }
+    else return;
+    int maxid = ev_maxid(blob, 0, 0, 0);
+    if (maxid < 0 || maxid + 1 > 0xff) { LOGE("world: place event not added (%d)", maxid); return; }
+    if (ev_append(blob, hdr, maxid + 1, ln, 9, 1)) LOGI("world: place event added on %d/%d as %d", wch, g_curMap, maxid + 1);
 }
 /* 世界地図に足すイベント：グルグ火山の入り口と、天空樹の絵（レンジャー編の世界地図にある2つと同じ見出し） */
 static void world_map1_prepare(unsigned char *blob)
@@ -3899,7 +3951,14 @@ static void world_map1_prepare(unsigned char *blob)
     unsigned char h[0x3f];
     for (int k = 0; k < 0x3f; k++) h[k] = k_treeHdr[k];
     h[0x2d] = (unsigned char)(mode == 2 ? 1 : 0);               /* 絵の色違い：0＝光の世界の緑、1＝闇の世界（レンジャー編）の色 */
-    if (maxid + 6 > 0xff) return;
+    if (maxid + 7 > 0xff) return;
+    {
+        /* 1.1.37: ルサルカの桟橋の先に、船（吟遊詩人編の船の絵、下向き＝船首が手前）を停泊させる。飾りで、乗れない。
+           絵の位置（右舷が桟橋の先端につく）は world_tree_fix が直接ずらす */
+        static const unsigned char k_shipHdr[0x3f] = { 0x00, 0x00, 13, 129, 0x01, 0x01, 0x00, 0x00, 0x00,
+            [0x28] = 0x0b, 0x02, 0x02, 0x00, 0x8b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x01, 0x02, 0x02, 0x00, 0x00, 0x02 };
+        if (ev_append(blob, k_shipHdr, maxid + 7, 0, 0, 0)) g_worldShipId = maxid + 7;
+    }
     {
         unsigned char w2[0x3f];
         for (int k = 0; k < 0x3f; k++) w2[k] = k_treeWall[k];
@@ -3974,7 +4033,37 @@ static void world_place_event(unsigned char *h, int cnt, int wmode)
             }
         }
         if (h[7] == 1 && h[8] == 6 && h[2] == 7 && h[3] == 13) h[8] = 0;
-        if (h[8] == 6 && h[2] == 10 && h[3] == 4 && be16(h + 0x2b) == 101) h[8] = 0;
+        /* 奥の扉。1.1.37: 同じ絵で「通れない・調べると文が出る」扉を足すので（world_place_prepare）、元の扉は出さない */
+        if (h[8] == 6 && h[2] == 10 && h[3] == 4 && be16(h + 0x2b) == 101) world_ev_hide(h);
+        /* 1.1.37: 出口は元のデータではセーブポイントの部屋を飛ばして広間（地図 806）へ出る。セーブポイントの部屋（807）の
+           北の通路のすぐ内側へ、下向きで出す */
+        if (h[7] == 1 && h[8] == 6 && h[2] == 7 && h[3] == 15) {
+            unsigned char *q = h + 0x41;
+            for (int k = 0; k < cnt; k++) {
+                if (q[0] == 57 && q[1] == 0x6b && q[2] == 0x02 && q[3] == 0x09 && q[8] == 0x03 && q[9] == 0x26) {
+                    q[9] = 0x27; q[21] = 4; q[27] = 4; q[33] = 1;
+                }
+                q += 1 + q[0];
+            }
+        }
+    }
+    /* 1.1.37: テレポの行き先。元の章の地図は「世界地図（地図 1）のここへ戻る」を元の章の位置で記録する（命令 0x5e）。
+       終章でテレポを使うと章だけ終章に戻されて同じ位置に出るので、海の上などに出てしまう（天空樹の根元、
+       ブルトガング城の池、ルサルカの港で潜るとき）。終章の世界地図の、その場所の出口の位置に書き換える */
+    if (wch != 11) {
+        const WorldPlace *pp = world_place_of(wch, g_curMap);
+        if (pp) {
+            int d = 1;
+            for (int k = 0; k < 4 && pp->ex[d][0] < 0; k++) d = k;
+            unsigned char *q = h + 0x41;
+            for (int k = 0; k < cnt; k++) {
+                if (q[0] == 10 && q[1] == 0x5e && q[3] == 0 && q[4] == 1 && pp->ex[d][0] >= 0) {
+                    q[7] = (u8)(pp->ex[d][0] >> 8); q[8] = (u8)pp->ex[d][0];
+                    q[9] = (u8)(pp->ex[d][1] >> 8); q[10] = (u8)pp->ex[d][1];
+                }
+                q += 1 + q[0];
+            }
+        }
     }
     /* 1.1.36: クリスタルの神殿（先）のクリスタルルーム。暁の章を終えた記録では扉が崩落後の部屋へつながる（組1 の 12 番）。
        光・闇の姿では崩落前の部屋へ送り、その部屋の場面（クリスタルを調べると始まる冒頭の場面、曲を止める・変える処理、
@@ -3986,7 +4075,8 @@ static void world_place_event(unsigned char *h, int cnt, int wmode)
         world_force_flag(h, cnt, 1, 116, 0);
         world_force_flag(h, cnt, 2, 0, 0);
         world_force_flag(h, cnt, 2, 1, 0);
-        if (h[7] == 0 && h[8] == 1 && h[2] == 12 && h[3] == 8 && cnt > 100) h[8] = 0;
+        /* クリスタルを調べると始まる場面のイベント。1.1.37: 同じマスに「調べると文が出る」イベントを足すので、出さない */
+        if (h[7] == 0 && h[8] == 1 && h[2] == 12 && h[3] == 8 && cnt > 100) world_ev_hide(h);
         if (h[8] == 4) {
             unsigned char *q = h + 0x41;
             for (int k = 0; k + 1 < cnt; k++) {
@@ -4113,6 +4203,8 @@ static Gmd2Fn g_origGmd2;
 static const char *world_msg(void *field, int id)
 {
     void *game = game_inst();
+    if (id == WORLD_MSG + 3 && game && RD(int, game, G_CHAPTER) == 0 && g_curMap == 1009)       /* 1.1.37: クリスタル */
+        return ((StrParseFn)(g_base + OFF_STRPARSE))(game, g_sjis == 1 ? k_worldCrystalSJ : k_worldCrystalU8);
     if (id < WORLD_MSG || id > WORLD_MSG + 2 || !game || RD(int, game, G_CHAPTER) != 11 || g_curMap != 501) return 0;
     int sj = g_sjis == 1;
     const char *const *tab = (const char *const *)RD(void *, field, F_MSGTAB);
@@ -4158,6 +4250,8 @@ static const char *hook_Gmn(void *field, int kind, int id)
 {
     void *game = game_inst();
     if (kind == 0 && id >= WORLD_MSG && id <= WORLD_MSG + 2 && game && RD(int, game, G_CHAPTER) == 11 && g_curMap == 501)
+        return g_origGmn(field, 1, id);
+    if (kind == 0 && id == WORLD_MSG + 3 && game && RD(int, game, G_CHAPTER) == 0 && g_curMap == 1009)
         return g_origGmn(field, 1, id);
     return g_origGmn(field, kind, id);
 }
@@ -4676,7 +4770,7 @@ static int hook_LoadMap(void *field, int map, int layer, int x, int y, int dir, 
     world_redirect(field, prevCh, prevMap, &map, &x, &y, &dir, resume & 1);
     g_curMap = map;
     if (field) ((SetFlagFn)(g_base + OFF_SETFLAG))(field, 0, EV_ONCE_FLAG, 0);
-    if (map != 1) g_worldTreeId = 0;
+    if (map != 1) { g_worldTreeId = 0; g_worldShipId = 0; }
     int r = g_origLoadMap(field, map, layer, x, y, dir, resume);
     world_tree_fix(field);
     world_volcano_enter(field, prevCh, prevMap);
@@ -5353,7 +5447,7 @@ static int hook_GSPX(void *field, int layer)
 static void hook_LoadMI(void *field, unsigned char *data, int off)
 {
     unsigned char *d = data + off;
-    if (off == 0) { savept_prepare(data - 4); world_rift_prepare(data - 4); world_map1_prepare(data - 4); }
+    if (off == 0) { savept_prepare(data - 4); world_rift_prepare(data - 4); world_map1_prepare(data - 4); world_place_prepare(data - 4); }
     world_map1_tiles(d);
     world_map_patch(d);
     int W = be16(d + 4), H = be16(d + 6), nl = d[0x15];
